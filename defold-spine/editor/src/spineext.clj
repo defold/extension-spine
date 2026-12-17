@@ -1,4 +1,6 @@
-;; Copyright 2020 The Defold Foundation
+;; Copyright 2020-2026 The Defold Foundation
+;; Copyright 2014-2020 King
+;; Copyright 2009-2014 Ragnar Svensson, Christian Murray
 ;; Licensed under the Defold License version 1.0 (the "License"); you may not use
 ;; this file except in compliance with the License.
 ;;
@@ -948,6 +950,7 @@
   (concat
     (resource-node/register-ddf-resource-type workspace
       :ext spine-scene-ext
+      :potential-dependencies {:dependency (into #{:atlas} spine-data-exts)}
       :label "Spine Scene"
       :node-type SpineSceneNode
       :ddf-type spine-plugin-spinescene-cls
@@ -961,6 +964,7 @@
       :template "/defold-spine/editor/resources/templates/template.spinescene")
     (resource-node/register-ddf-resource-type workspace
       :ext spine-model-ext
+      :potential-dependencies {:dependency #{spine-scene-ext "material"}}
       :label "Spine Model"
       :node-type SpineModelNode
       :ddf-type spine-plugin-spinemodel-cls
