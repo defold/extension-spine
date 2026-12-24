@@ -485,6 +485,94 @@ namespace dmSpine
         }
     }
 
+    // Keeps the current pose value as the one set from script
+    static void KeepScriptValue(SpineModelComponent* component, spProperty property, int index, float* pose)
+    {
+        if (!component->m_ScriptValues)
+            component->m_ScriptValues = new dmArray<ScriptValue>;
+
+        dmArray<ScriptValue>& values = *component->m_ScriptValues;
+        for (uint32_t i = 0; i < values.Size(); ++i)
+        {
+            if (values[i].m_Pose == pose)
+            {
+                values[i].m_Value = *pose;
+                return;
+            }
+        }
+
+        ScriptValue value;
+        value.m_PropertyId = ((spPropertyId) property << 32) | index;
+        value.m_Pose = pose;
+        value.m_Value = *pose;
+        value.m_Checked = false;
+        if (values.Full())
+            values.OffsetCapacity(4);
+        values.Push(value);
+    }
+
+    static void KeepScriptColor(SpineModelComponent* component, spSlot* slot)
+    {
+        KeepScriptValue(component, SP_PROPERTY_RGB, slot->data->index, &slot->color.r);
+        KeepScriptValue(component, SP_PROPERTY_RGB, slot->data->index, &slot->color.g);
+        KeepScriptValue(component, SP_PROPERTY_RGB, slot->data->index, &slot->color.b);
+        KeepScriptValue(component, SP_PROPERTY_ALPHA, slot->data->index, &slot->color.a);
+    }
+
+    static void KeepScriptIKTarget(SpineModelComponent* component, spBone* target)
+    {
+        KeepScriptValue(component, SP_PROPERTY_X, target->data->index, &target->x);
+        KeepScriptValue(component, SP_PROPERTY_Y, target->data->index, &target->y);
+    }
+
+    // Called once, before the first additive animation of a component changes the pose.
+    // Until then the pose itself holds the values set from script.
+    static void EnableAdditive(SpineModelComponent* component)
+    {
+        component->m_UsesAdditive = 1;
+
+        spSkeleton* skeleton = component->m_SkeletonInstance;
+        if (component->m_HasScriptColors)
+        {
+            for (int i = 0; i < skeleton->slotsCount; ++i)
+            {
+                if (memcmp(&skeleton->slots[i]->color, &skeleton->slots[i]->data->color, sizeof(spColor)) != 0)
+                    KeepScriptColor(component, skeleton->slots[i]);
+            }
+        }
+        if (component->m_HasScriptIKTargets)
+        {
+            for (int i = 0; i < skeleton->ikConstraintsCount; ++i)
+                KeepScriptIKTarget(component, skeleton->ikConstraints[i]->target);
+        }
+    }
+
+    static void ClearScriptColors(SpineModelComponent* component)
+    {
+        if (!component->m_ScriptValues)
+            return;
+        dmArray<ScriptValue>& values = *component->m_ScriptValues;
+        for (uint32_t i = values.Size(); i > 0; --i)
+        {
+            const spPropertyId property = values[i - 1].m_PropertyId >> 32;
+            if (property == SP_PROPERTY_RGB || property == SP_PROPERTY_ALPHA)
+                values.EraseSwap(i - 1);
+        }
+    }
+
+    static void RecheckScriptValues(SpineModelComponent* component)
+    {
+        dmArray<ScriptValue>& values = *component->m_ScriptValues;
+        for (uint32_t i = 0; i < values.Size(); ++i)
+            values[i].m_Checked = false;
+    }
+
+    static void ClearScriptValues(SpineModelComponent* component)
+    {
+        delete component->m_ScriptValues;
+        component->m_ScriptValues = 0;
+    }
+
     static bool PlayAnimation(SpineModelComponent* component, dmhash_t animation_id, dmGameObject::Playback playback,
         float blend_duration, float offset, float playback_rate, int track_index, dmGameSystemDDF::MixBlend mix_blend, float alpha)
     {
@@ -558,6 +646,10 @@ namespace dmSpine
         track.m_AnimationInstance->trackTime = dmMath::Clamp(offset, track.m_AnimationInstance->animationStart, track.m_AnimationInstance->animationEnd);
         track.m_AnimationInstance->mixBlend = mixBlend;
         track.m_AnimationInstance->alpha = alpha;
+        if (mixBlend == SP_MIX_BLEND_ADD && !component->m_UsesAdditive)
+            EnableAdditive(component);
+        else if (component->m_ScriptValues)
+            RecheckScriptValues(component);
 
         track.m_CallbackInfo = 0x0;
         dmMessage::ResetURL(&track.m_Listener);
@@ -854,6 +946,7 @@ namespace dmSpine
             ClearCompletionCallback(component, &component->m_AnimationTracks[i]);
         }
         DestroyDeferredCallbacks(component);
+        ClearScriptValues(component);
         // If we're going to use memset, then we should explicitly clear pose and instance arrays.
         component->m_BoneInstances.SetCapacity(0);
         component->m_BoneInstanceIds.SetCapacity(0);
@@ -917,6 +1010,68 @@ namespace dmSpine
         return dmGameObject::CREATE_RESULT_OK;
     }
 
+    static bool IsReplaced(const spAnimationState* state, spPropertyId id)
+    {
+        for (int i = 0; i < state->tracksCount; ++i)
+        {
+            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
+            {
+                if ((i == 0 || entry->mixBlend != SP_MIX_BLEND_ADD) && spAnimation_hasTimeline(entry->animation, &id, 1))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // Undoes what additive animations added to the values set from script.
+    // An animation that replaces such a value does so for good.
+    static void RestoreScriptValues(SpineModelComponent* component)
+    {
+        dmArray<ScriptValue>& values = *component->m_ScriptValues;
+        for (uint32_t i = values.Size(); i > 0; --i)
+        {
+            ScriptValue& value = values[i - 1];
+            if (!value.m_Checked && IsReplaced(component->m_AnimationStateInstance, value.m_PropertyId))
+            {
+                values.EraseSwap(i - 1);
+                continue;
+            }
+            value.m_Checked = true;
+            *value.m_Pose = value.m_Value;
+        }
+    }
+
+    // Additive animations add to the current pose, so whatever the tracks below don't key would pile up every frame.
+    // Returns only what the additive animations key to the setup pose, or to the value set from script.
+    // The tracks below then overwrite what they key.
+    static void ResetAdditiveProperties(SpineModelComponent* component)
+    {
+        const spAnimationState* state = component->m_AnimationStateInstance;
+        // The bottom track always replaces, whatever its mix blend is.
+        for (int i = 1; i < state->tracksCount; ++i)
+        {
+            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
+            {
+                if (entry->mixBlend != SP_MIX_BLEND_ADD)
+                    continue;
+
+                const spTimelineArray* timelines = entry->animation->timelines;
+                for (int t = 0; t < timelines->size; ++t)
+                {
+                    spTimeline* timeline = timelines->items[t];
+                    // These are set, not added
+                    if (timeline->type == SP_TIMELINE_ATTACHMENT || timeline->type == SP_TIMELINE_DRAWORDER || timeline->type == SP_TIMELINE_EVENT)
+                        continue;
+                    // A time before the first key gives the setup pose
+                    spTimeline_apply(timeline, component->m_SkeletonInstance, -1.0f, -1.0f, 0, 0, 1.0f, SP_MIX_BLEND_SETUP, SP_MIX_DIRECTION_IN);
+                }
+            }
+        }
+
+        if (component->m_ScriptValues)
+            RestoreScriptValues(component);
+    }
+
     static void ApplyIKTargets(SpineModelComponent* component)
     {
         uint32_t count = component->m_IKTargetPositions.Size();
@@ -934,6 +1089,8 @@ namespace dmSpine
 
             target.m_Constraint->target->x = model_pos.getX();
             target.m_Constraint->target->y = model_pos.getY();
+            if (component->m_UsesAdditive)
+                KeepScriptIKTarget(component, target.m_Constraint->target);
         }
         component->m_IKTargetPositions.SetSize(0);
 
@@ -945,6 +1102,8 @@ namespace dmSpine
 
             target.m_Constraint->target->x = model_pos.getX();
             target.m_Constraint->target->y = model_pos.getY();
+            if (component->m_UsesAdditive)
+                KeepScriptIKTarget(component, target.m_Constraint->target);
         }
     }
 
@@ -978,6 +1137,8 @@ namespace dmSpine
 
             // docs: http://esotericsoftware.com/spine-runtime-skeletons
             spAnimationState_update(component.m_AnimationStateInstance, dt);
+            if (component.m_UsesAdditive)
+                ResetAdditiveProperties(&component);
             spAnimationState_apply(component.m_AnimationStateInstance, component.m_SkeletonInstance);
 
             ApplyIKTargets(&component);
@@ -1962,6 +2123,7 @@ namespace dmSpine
                 }
                 component->m_SkeletonInstance = 0;
                 component->m_AnimationTracks.SetSize(0);
+                ClearScriptValues(component);
                 ScheduleBoneRebuild(component);
 
                 SpineSceneResource* spine_scene_new = GetSpineScene(component);
@@ -2085,6 +2247,7 @@ namespace dmSpine
         target.m_Position = dmVMath::Point3(0,0,0); // unused
         target.m_Target = dmGameObject::GetInstanceFromIdentifier(dmGameObject::GetCollection(component->m_Instance), instance_id);
         component->m_IKTargets.Push(target);
+        component->m_HasScriptIKTargets = 1;
 
         return true;
     }
@@ -2111,6 +2274,7 @@ namespace dmSpine
         target.m_Position = position;
         target.m_Target = 0;
         component->m_IKTargetPositions.Push(target);
+        component->m_HasScriptIKTargets = 1;
 
         return true;
     }
@@ -2149,6 +2313,7 @@ namespace dmSpine
 
         spSkeleton_setSkin(component->m_SkeletonInstance, skin);
         spSkeleton_setSlotsToSetupPose(component->m_SkeletonInstance);
+        ClearScriptColors(component);
 
         return true;
     }
@@ -2260,6 +2425,9 @@ namespace dmSpine
 
         spSlot* slot = component->m_SkeletonInstance->slots[*index];
         spColor_setFromFloats(&slot->color, color->getX(), color->getY(), color->getZ(), color->getW());
+        component->m_HasScriptColors = 1;
+        if (component->m_UsesAdditive)
+            KeepScriptColor(component, slot);
 
         return true;
     }
