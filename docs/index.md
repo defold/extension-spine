@@ -356,10 +356,6 @@ Animations can be played using different `spine.MIX_BLEND_*` modes, specified by
 
 For a detailed description of the different MixBlend modes, see the [Spine Documentation](https://esotericsoftware.com/spine-api-reference#MixBlend).
 
-::: important
-There is a caveat when preparing the spine model for use with `spine.MIX_BLEND_ADD`. See [this forum post](https://esotericsoftware.com/forum/d/28796-mixblend-add-bugging-on-owl-example-project/2) for more information.
-:::
-
 ## Playback Modes
 
 Animations can be played either once or in a loop. How the animation plays is determined by the playback mode:
