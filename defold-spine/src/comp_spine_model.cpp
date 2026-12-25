@@ -217,7 +217,9 @@ namespace dmSpine
     {
         SpineModelWorld* world = (SpineModelWorld*)params.m_World;
         if (world->m_RenderDispatch != 0)
+        {
             dmRender::UnregisterRenderListDispatch(world->m_RenderContext, world->m_RenderDispatch);
+        }
         for (uint32_t i = 0; i < world->m_RenderObjectOverflowBlocks.Size(); ++i)
         {
             delete[] world->m_RenderObjectOverflowBlocks[i];
@@ -823,7 +825,9 @@ namespace dmSpine
         {
             world->m_RenderDispatch = dmRender::RegisterRenderListDispatch(world->m_RenderContext, RenderListDispatch, 0, world);
             if (world->m_RenderDispatch == 0)
+            {
                 return dmGameObject::CREATE_RESULT_UNKNOWN_ERROR;
+            }
         }
 
         SpineModelResource* spine_model = (SpineModelResource*)params.m_Resource;
@@ -832,6 +836,7 @@ namespace dmSpine
         SpineModelComponent* component = new SpineModelComponent;
         memset(component, 0, sizeof(SpineModelComponent));
         world->m_Components.Set(index, component);
+        // The logical pool index stays valid when deleting another component moves its raw slot.
         component->m_RenderItem = dmRender::NewRenderItem(world->m_RenderContext, world->m_RenderDispatch, index);
         component->m_Instance = params.m_Instance;
         component->m_Transform = dmTransform::Transform(Vector3(params.m_Position), params.m_Rotation, params.m_Scale);
@@ -859,7 +864,9 @@ namespace dmSpine
         SpineModelComponent* component = world->m_Components.Get(index);
         dmRender::DeleteRenderItem(world->m_RenderContext, component->m_RenderItem);
         if (!world->m_GeometryCache.Empty())
+        {
             memset(&world->m_GeometryCache[index], 0, sizeof(SpineGeometryCacheEntry));
+        }
         DeleteGOBones(component);
         assert(component->m_CallbackInvocationDepth == 0);
         for (uint32_t i = 0; i < component->m_AnimationTracks.Size(); ++i)
@@ -1601,9 +1608,8 @@ namespace dmSpine
 
     dmGameObject::UpdateResult CompSpineModelRender(const dmGameObject::ComponentsRenderParams& params)
     {
-        SpineModelContext* context = (SpineModelContext*)params.m_Context;
-        dmRender::HRenderContext render_context = context->m_RenderContext;
         SpineModelWorld* world = (SpineModelWorld*)params.m_World;
+        dmRender::HRenderContext render_context = world->m_RenderContext;
 
         BeginFrame(world);
 
@@ -1624,23 +1630,22 @@ namespace dmSpine
 
             dmRender::Enable(render_context, component.m_RenderItem, enabled);
             if (!enabled)
+            {
                 continue;
+            }
 
             ++num_enabled;
             dmRender::SetBatchKey(render_context, component.m_RenderItem, component.m_MixedHash);
             dmRender::SetMaterial(render_context, component.m_RenderItem, GetMaterial(&component));
 
-            Point3 center_local((bounds.maxX + bounds.minX) * 0.5f, (bounds.maxY + bounds.minY) * 0.5f, 0);
-            Point3 corner_local(bounds.maxX, bounds.maxY, 0);
-            Vector4 center_world = component.m_World * center_local;
-            Vector4 corner_world = component.m_World * corner_local;
-            float radius = Vectormath::Aos::length(corner_world - center_world);
             // Animation can change the bounds even when the component transform is unchanged.
-            dmRender::SetBoundingSphere(render_context, component.m_RenderItem, Point3(center_world.getXYZ()), radius);
+            dmRender::SetBoundingOBB(render_context, component.m_RenderItem, Vector3(bounds.minX, bounds.minY, 0), Vector3(bounds.maxX, bounds.maxY, 0));
         }
 
         if (num_enabled)
+        {
             dmRender::SubmitRenderListDispatch(render_context, world->m_RenderDispatch);
+        }
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
