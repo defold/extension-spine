@@ -63,14 +63,13 @@ namespace dmSpine
     {
         uint64_t                                m_PropertyId;   // spPropertyId
         float*                                  m_Pose;
-        float                                   m_Value;
-        bool                                    m_Checked;      // No playing animation replaces it
+        float                                   m_Value[3];
+        uint32_t                                m_Count;        // 3 for RGB, 1 for the rest
     };
 
     struct SpineModelComponent
     {
         dmGameObject::HInstance                 m_Instance;
-        dmArray<ScriptValue>*                   m_ScriptValues; // Null unless both additive animations and script values are used
         dmTransform::Transform                  m_Transform;
         dmVMath::Matrix4                        m_World;
         SpineModelResource*                     m_Resource;
@@ -89,6 +88,7 @@ namespace dmSpine
 
         dmArray<dmSpine::IKTarget>              m_IKTargets;
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
+        dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
         uint32_t                                m_CallbackInvocationDepth;
         uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
@@ -99,8 +99,6 @@ namespace dmSpine
         uint8_t                                 m_ReHash : 1;
         uint8_t                                 m_RebuildBonesPending : 1;
         uint8_t                                 m_UsesAdditive : 1;         // Has ever played an additive animation
-        uint8_t                                 m_HasScriptColors : 1;      // Has ever had a slot color set from script
-        uint8_t                                 m_HasScriptIKTargets : 1;   // Has ever had an IK target set from script
     };
 
     // For scripting
