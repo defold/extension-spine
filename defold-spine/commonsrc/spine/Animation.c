@@ -816,7 +816,8 @@ void _spScaleYTimeline_apply(spTimeline *timeline, spSkeleton *skeleton, float l
 	spScaleYTimeline *self = SUB_CAST(spScaleYTimeline, timeline);
 	spBone *bone = skeleton->bones[self->boneIndex];
 
-	if (bone->active) bone->scaleY = spCurveTimeline1_getScaleValue(SUPER(self), time, alpha, blend, direction, bone->scaleX, bone->data->scaleY);
+	/* DEFOLD: A separate Y scale timeline blends from the current Y scale. */
+	if (bone->active) bone->scaleY = spCurveTimeline1_getScaleValue(SUPER(self), time, alpha, blend, direction, bone->scaleY, bone->data->scaleY);
 
 	UNUSED(lastTime);
 	UNUSED(firedEvents);
@@ -1111,14 +1112,14 @@ void _spRGBTimeline_apply(spTimeline *timeline, spSkeleton *skeleton, float last
 	if (time < frames[0]) {
 		color = &slot->color;
 		setup = &slot->data->color;
+		/* DEFOLD: An RGB timeline must preserve slot alpha before its first key. */
 		switch (blend) {
 			case SP_MIX_BLEND_SETUP:
-				spColor_setFromColor(color, setup);
+				spColor_setFromColor3(color, setup);
 				return;
 			case SP_MIX_BLEND_FIRST:
-				spColor_addFloats(color, (setup->r - color->r) * alpha, (setup->g - color->g) * alpha,
-								  (setup->b - color->b) * alpha,
-								  (setup->a - color->a) * alpha);
+				spColor_addFloats3(color, (setup->r - color->r) * alpha, (setup->g - color->g) * alpha,
+								   (setup->b - color->b) * alpha);
 			default: {
 			}
 		}
