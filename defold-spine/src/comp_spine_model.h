@@ -99,6 +99,7 @@ namespace dmSpine
         uint8_t                                 m_ReHash : 1;
         uint8_t                                 m_RebuildBonesPending : 1;
         uint8_t                                 m_UsesAdditive : 1;         // Has ever played an additive animation
+        uint8_t                                 m_CheckScriptValues : 1;    // The script values haven't been checked since the animations were applied
     };
 
     // For scripting

@@ -70,6 +70,18 @@ local function check_replaced_during_additive(model, additive, offset, blend_dur
     check_position(model, "ik_target", 10 + offset, 0)
 end
 
+-- An animation that happens to key the position set from script replaces it like any other
+local function check_replaced_with_same(model)
+    set_ik_position(model, 60)
+    wait_frame()
+    play(model, "target_50", { track = 1 })
+    check_position(model, "ik_target", 60, 0)
+    spine.cancel(model.url, { track = 1 })
+    check_position(model, "ik_target", 60, 0)
+    play(model, "target_5", ADD)
+    check_position(model, "ik_target", 15, 0)
+end
+
 -- Play another animation along with the additive one, and then cancel it
 local function check_other_animation(model, animation, options, x, x_after)
     set_ik_position(model, 100)
@@ -167,6 +179,36 @@ local tests = {
 
     { "IK position replaced during a +5 additive animation, with mixing", function(model)
         check_replaced_during_additive(model, "target_5", 5, 0.1)
+    end },
+
+    { "replacement canceled in its completion callback", function(model)
+        set_ik_position(model, 100)
+        play(model, "target_5", ADD)
+        wait_frame()
+        check_position(model, "ik_target", 105, 0)
+        -- Replaces the position on its last frame only
+        local done = false
+        spine.play_anim(model.url, "target_50_late", go.PLAYBACK_ONCE_FORWARD, { track = 3 }, function()
+            spine.cancel(model.url, { track = 3 })
+            done = true
+        end)
+        local deadline = socket.gettime() + 3
+        while not done do
+            assert(socket.gettime() < deadline, "the animation has not completed")
+            wait_frame()
+        end
+        check_position(model, "ik_target", 15, 0)
+    end },
+
+    { "IK position replaced with the same one", function(model)
+        check_replaced_with_same(model)
+    end },
+
+    { "IK position replaced with the same one, after another additive animation", function(model)
+        play(model, "offset_x", ADD)
+        wait_frame()
+        spine.cancel(model.url, { track = ADD.track })
+        check_replaced_with_same(model)
     end },
 
     -- Whether an animation without weight, or before its first key, writes the setup pose depends on the blend.
