@@ -181,6 +181,18 @@ local tests = {
         check_replaced_during_additive(model, "target_5", 5, 0.1)
     end },
 
+    -- Even an instant transition lets the outgoing animation restore the setup pose for one frame.
+    { "IK position replaced only by the outgoing animation", function(model)
+        play(model, "target_50", { track = 1 })
+        wait_frame()
+        set_ik_position(model, 100)
+        wait_frame()
+        play(model, "none", { track = 1 })
+        check_position(model, "ik_target", 10, 0)
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 15, 0)
+    end },
+
     { "replacement canceled in its completion callback", function(model)
         set_ik_position(model, 100)
         play(model, "target_5", ADD)
