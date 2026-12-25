@@ -1092,6 +1092,23 @@ namespace dmSpine
         return false;
     }
 
+    // The high 32 bits of each Spine property ID identify the property type.
+    // Outgoing animations can still write the setup pose during mix-out.
+    static uint32_t GetKeyedPropertyMask(const spAnimationState* state)
+    {
+        uint32_t mask = 0;
+        for (int i = 0; i < state->tracksCount; ++i)
+        {
+            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
+            {
+                const spPropertyIdArray* ids = entry->animation->timelineIds;
+                for (int j = 0; j < ids->size; ++j)
+                    mask |= (uint32_t) (ids->items[j] >> 32);
+            }
+        }
+        return mask;
+    }
+
     // Once an animation replaces a value set from script, it does so for good.
     // Does nothing if the values have already been checked since the animations were last applied.
     static void ForgetReplacedScriptValues(SpineModelComponent* component)
@@ -1101,9 +1118,16 @@ namespace dmSpine
         component->m_CheckScriptValues = 0;
 
         dmArray<ScriptValue>& values = component->m_ScriptValues;
+        if (values.Empty())
+            return;
+
+        // Skip the per-value timeline scan for property types no animation keys.
+        const spAnimationState* state = component->m_AnimationStateInstance;
+        const uint32_t mask = GetKeyedPropertyMask(state);
         for (uint32_t i = values.Size(); i > 0; --i)
         {
-            if (IsReplaced(component->m_AnimationStateInstance, component->m_SkeletonInstance, values[i - 1].m_PropertyId))
+            const spPropertyId id = values[i - 1].m_PropertyId;
+            if (((id >> 32) & mask) && IsReplaced(state, component->m_SkeletonInstance, id))
                 values.EraseSwap(i - 1);
         }
     }
