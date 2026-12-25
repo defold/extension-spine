@@ -1,0 +1,410 @@
+-- Regression checks for additive animations drifting, or losing the values set from script (#325).
+--
+-- The skeleton has:
+--   "offset"     a bone with setup position (10, 20)
+--   "ik_target"  the target of the "ik" constraint, with setup position (10, 0)
+--   "arm"        the bone moved by the "ik" constraint, 10 long
+--   "tint"       a slot with setup alpha 1
+-- The animations key constant values, so the pose must be the same every frame.
+
+local FRAMES = 10
+local EPSILON = 0.01
+
+local ADD = { track = 2, mix_blend = spine.MIX_BLEND_ADD }
+
+-- ADD with some of the options changed
+local function add(options)
+    local result = { track = ADD.track, mix_blend = ADD.mix_blend }
+    for key, value in pairs(options) do
+        result[key] = value
+    end
+    return result
+end
+
+local function play(model, animation, options)
+    spine.play_anim(model.url, animation, go.PLAYBACK_LOOP_FORWARD, options)
+end
+
+local function wait_frame()
+    coroutine.yield()
+end
+
+local function create_model(position)
+    local id = factory.create("#model", position)
+    return { id = id, url = msg.url(nil, id, "spinemodel"), position = position }
+end
+
+local function check_near(actual, expected, description)
+    assert(math.abs(actual - expected) < EPSILON, ("%s: expected %.2f, got %.2f"):format(description, expected, actual))
+end
+
+-- Sample several consecutive frames, since a drifting pose can be right on the first one.
+local function check_position(model, bone, x, y)
+    local id = spine.get_go(model.url, bone)
+    for frame = 1, FRAMES do
+        wait_frame()
+        local position = go.get_position(id)
+        check_near(position.x, x, ("%s x on frame %d"):format(bone, frame))
+        check_near(position.y, y, ("%s y on frame %d"):format(bone, frame))
+    end
+end
+
+local function set_ik_position(model, x, y)
+    spine.set_ik_target_position(model.url, "ik", model.position + vmath.vector3(x, y or 0, 0))
+end
+
+-- Another animation moves the IK target set from script, and then the track switches to one that doesn't key it.
+-- The target must return to its setup position, not to the one set from script.
+local function check_replaced_during_additive(model, additive, offset, blend_duration)
+    set_ik_position(model, 100)
+    play(model, additive, ADD)
+    wait_frame()
+    check_position(model, "ik_target", 100 + offset, 0)
+    play(model, "target_50", { track = 1 })
+    check_position(model, "ik_target", 60 + offset, 0)
+    play(model, "none", { track = 1, blend_duration = blend_duration })
+    local deadline = socket.gettime() + blend_duration
+    while socket.gettime() < deadline + 0.1 do
+        wait_frame()
+    end
+    check_position(model, "ik_target", 10 + offset, 0)
+end
+
+-- An animation that happens to key the position set from script replaces it like any other
+local function check_replaced_with_same(model)
+    set_ik_position(model, 60)
+    wait_frame()
+    play(model, "target_50", { track = 1 })
+    check_position(model, "ik_target", 60, 0)
+    spine.cancel(model.url, { track = 1 })
+    check_position(model, "ik_target", 60, 0)
+    play(model, "target_5", ADD)
+    check_position(model, "ik_target", 15, 0)
+end
+
+-- Play another animation along with the additive one, and then cancel it
+local function check_other_animation(model, animation, options, x, x_after)
+    set_ik_position(model, 100)
+    play(model, "target_5", ADD)
+    wait_frame()
+    check_position(model, "ik_target", 105, 0)
+    play(model, animation, options)
+    check_position(model, "ik_target", x, 0)
+    spine.cancel(model.url, { track = options.track })
+    check_position(model, "ik_target", x_after, 0)
+end
+
+local tests = {
+    { "additive offset without keys below", function(model)
+        play(model, "offset_x", ADD)
+        check_position(model, "offset", 15, 20)
+    end },
+
+    { "tracks below key only some of the properties", function(model)
+        play(model, "base_x", { track = 1 })
+        play(model, "offset_xy", ADD)
+        check_position(model, "offset", 18, 25)
+    end },
+
+    { "two additive tracks", function(model)
+        play(model, "offset_x", ADD)
+        play(model, "offset_xy", add({ track = 3 }))
+        check_position(model, "offset", 20, 25)
+    end },
+
+    { "additive animation mixing out", function(model)
+        play(model, "offset_x", ADD)
+        check_position(model, "offset", 15, 20)
+        play(model, "none", add({ blend_duration = 0.1 }))
+        local bone = spine.get_go(model.url, "offset")
+        local previous = 15
+        local deadline = socket.gettime() + 1
+        repeat
+            wait_frame()
+            local x = go.get_position(bone).x
+            assert(x <= previous + EPSILON and x >= 10 - EPSILON, ("offset x went from %.2f to %.2f"):format(previous, x))
+            previous = x
+        until x < 10 + EPSILON or socket.gettime() > deadline
+        check_position(model, "offset", 10, 20)
+    end },
+
+    { "canceling all tracks keeps the last pose", function(model)
+        play(model, "offset_x", ADD)
+        check_position(model, "offset", 15, 20)
+        spine.cancel(model.url)
+        check_position(model, "offset", 15, 20)
+    end },
+
+    { "static IK position set before the additive animation", function(model)
+        set_ik_position(model, 100)
+        wait_frame()
+        play(model, "target_0", ADD)
+        check_position(model, "ik_target", 100, 0)
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 105, 0)
+    end },
+
+    { "static IK position set during the additive animation", function(model)
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 15, 0)
+        set_ik_position(model, 100)
+        -- The position is applied after the animations of this frame
+        wait_frame()
+        check_position(model, "ik_target", 105, 0)
+    end },
+
+    { "replaced static IK position stays replaced", function(model)
+        set_ik_position(model, 100)
+        wait_frame()
+        play(model, "target_50", { track = 1 })
+        check_position(model, "ik_target", 60, 0)
+        spine.cancel(model.url, { track = 1 })
+        play(model, "target_5", add({ alpha = 0 }))
+        check_position(model, "ik_target", 60, 0)
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 15, 0)
+    end },
+
+    { "IK position replaced during a +0 additive animation", function(model)
+        check_replaced_during_additive(model, "target_0", 0, 0)
+    end },
+
+    { "IK position replaced during a +5 additive animation", function(model)
+        check_replaced_during_additive(model, "target_5", 5, 0)
+    end },
+
+    { "IK position replaced during a +0 additive animation, with mixing", function(model)
+        check_replaced_during_additive(model, "target_0", 0, 0.1)
+    end },
+
+    { "IK position replaced during a +5 additive animation, with mixing", function(model)
+        check_replaced_during_additive(model, "target_5", 5, 0.1)
+    end },
+
+    { "replacement canceled in its completion callback", function(model)
+        set_ik_position(model, 100)
+        play(model, "target_5", ADD)
+        wait_frame()
+        check_position(model, "ik_target", 105, 0)
+        -- Replaces the position on its last frame only
+        local done = false
+        spine.play_anim(model.url, "target_50_late", go.PLAYBACK_ONCE_FORWARD, { track = 3 }, function()
+            spine.cancel(model.url, { track = 3 })
+            done = true
+        end)
+        local deadline = socket.gettime() + 3
+        while not done do
+            assert(socket.gettime() < deadline, "the animation has not completed")
+            wait_frame()
+        end
+        check_position(model, "ik_target", 15, 0)
+    end },
+
+    { "IK position replaced with the same one", function(model)
+        check_replaced_with_same(model)
+    end },
+
+    { "IK position replaced with the same one, after another additive animation", function(model)
+        play(model, "offset_x", ADD)
+        wait_frame()
+        spine.cancel(model.url, { track = ADD.track })
+        check_replaced_with_same(model)
+    end },
+
+    -- Whether an animation without weight, or before its first key, writes the setup pose depends on the blend.
+    -- The first animation to key a property does, the ones after it only do with MIX_BLEND_SETUP.
+    { "zero weight above the additive animation", function(model)
+        check_other_animation(model, "target_50", { track = 3, alpha = 0 }, 105, 105)
+    end },
+
+    { "before first key above the additive animation", function(model)
+        check_other_animation(model, "target_50_late", { track = 3, playback_rate = 0 }, 105, 105)
+    end },
+
+    { "zero weight below the additive animation", function(model)
+        check_other_animation(model, "target_50", { track = 1, alpha = 0 }, 15, 15)
+    end },
+
+    { "before first key below the additive animation", function(model)
+        check_other_animation(model, "target_50_late", { track = 1, playback_rate = 0 }, 15, 15)
+    end },
+
+    { "zero weight above with MIX_BLEND_SETUP", function(model)
+        check_other_animation(model, "target_50", { track = 3, alpha = 0, mix_blend = spine.MIX_BLEND_SETUP }, 10, 15)
+    end },
+
+    { "only the replaced channel is dropped", function(model)
+        set_ik_position(model, 100, 30)
+        play(model, "target_5", ADD)
+        wait_frame()
+        check_position(model, "ik_target", 105, 30)
+        play(model, "target_50_x", { track = 1 })
+        check_position(model, "ik_target", 65, 30)
+        play(model, "none", { track = 1 })
+        check_position(model, "ik_target", 15, 30)
+    end },
+
+    { "animated IK target is not a script value", function(model)
+        play(model, "target_50", { track = 1 })
+        check_position(model, "ik_target", 60, 0)
+        spine.cancel(model.url, { track = 1 })
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 15, 0)
+    end },
+
+    { "released IK target", function(model)
+        local target = create_model(model.position + vmath.vector3(100, 0, 0))
+        set_ik_position(model, 50)
+        wait_frame()
+        spine.set_ik_target(model.url, "ik", target.id)
+        play(model, "target_5", ADD)
+        check_position(model, "ik_target", 100, 0)
+        spine.reset_ik_target(model.url, "ik")
+        -- Neither the followed position nor the static one it has superseded comes back
+        check_position(model, "ik_target", 15, 0)
+    end },
+
+    { "IK stretch while mixing out", function(model)
+        local arm = spine.get_go(model.url, "arm")
+        set_ik_position(model, 100)
+        play(model, "stretch", ADD)
+        wait_frame()
+        for frame = 1, FRAMES do
+            wait_frame()
+            check_near(go.get_scale(arm).x, 10, "arm scale on frame " .. frame)
+        end
+        play(model, "none", add({ blend_duration = 0.25 }))
+        for frame = 1, FRAMES do
+            wait_frame()
+            check_near(go.get_scale(arm).x, 10, "arm scale while mixing out on frame " .. frame)
+        end
+    end },
+}
+
+local function set_alpha(model, alpha)
+    spine.set_slot_color(model.url, "tint", vmath.vector4(1, 1, 1, alpha))
+end
+
+-- Lua can't read a slot color back, so these are compared by eye.
+-- The left model of each pair only has the expected alpha set, the right one gets there with an additive animation.
+local tints = {
+    { "zero weight", 0.4, function(model)
+        set_alpha(model, 0.4)
+        wait_frame()
+        play(model, "alpha_06", add({ alpha = 0 }))
+    end },
+    { "before first key", 0.4, function(model)
+        set_alpha(model, 0.4)
+        wait_frame()
+        play(model, "alpha_06_late", add({ playback_rate = 0 }))
+    end },
+    { "tint once", 0.5, function(model)
+        set_alpha(model, 0.4)
+        wait_frame()
+        play(model, "alpha_06", add({ alpha = 0.5 }))
+    end },
+    { "tint every frame", 0.5, function(model)
+        play(model, "alpha_06", add({ alpha = 0.5 }))
+        while true do
+            set_alpha(model, 0.4)
+            wait_frame()
+        end
+    end },
+    { "replaced tint", 0.2, function(model)
+        set_alpha(model, 0.4)
+        wait_frame()
+        play(model, "alpha_02", { track = 1 })
+        wait_frame()
+        wait_frame()
+        spine.cancel(model.url, { track = 1 })
+        play(model, "alpha_06", add({ alpha = 0 }))
+    end },
+    { "RGB-only animation", 0.4, function(model)
+        set_alpha(model, 0.4)
+        wait_frame()
+        play(model, "rgb_only", add({ alpha = 0.5 }))
+    end },
+    { "no tint", 0.8, function(model)
+        play(model, "alpha_06", add({ alpha = 0.5 }))
+    end },
+}
+
+local function start(name, model, action)
+    return { name = name, thread = coroutine.create(function()
+        -- Let the default animation be applied first
+        wait_frame()
+        wait_frame()
+        action(model)
+    end) }
+end
+
+local function resume(task)
+    local ok, err = coroutine.resume(task.thread)
+    if not ok then
+        task.error = tostring(err)
+    end
+    return coroutine.status(task.thread) == "dead"
+end
+
+function init(self)
+    local engine = sys.get_engine_info()
+    print("Spine issue #325 tests: Defold " .. engine.version .. " (" .. engine.version_sha1 .. ")")
+
+    self.running = {}
+    self.failed = {}
+    for i, test in ipairs(tests) do
+        -- Only the tints are worth looking at, keep these outside of the screen
+        table.insert(self.running, start(test[1], create_model(vmath.vector3(i * 200, -1000, 0)), test[2]))
+    end
+
+    self.tints = {}
+    local names = {}
+    for i, tint in ipairs(tints) do
+        local y = 640 - i * 84
+        set_alpha(create_model(vmath.vector3(500, y, 0)), tint[2])
+        table.insert(self.tints, start(tint[1], create_model(vmath.vector3(620, y, 0)), tint[3]))
+        table.insert(names, tint[1])
+    end
+    self.legend = "\n\nThe squirrels in each row must look the same:\n" .. table.concat(names, "\n")
+    go.set("#status", "text", "Spine Additive Drift Test\nRunning regression checks..." .. self.legend)
+end
+
+function update(self, dt)
+    for i = #self.tints, 1, -1 do
+        local task = self.tints[i]
+        if resume(task) then
+            table.remove(self.tints, i)
+            if task.error then
+                print("FAIL: tint: " .. task.name .. ": " .. task.error)
+            end
+        end
+    end
+
+    if #self.running == 0 then
+        return
+    end
+
+    for i = #self.running, 1, -1 do
+        local task = self.running[i]
+        if resume(task) then
+            table.remove(self.running, i)
+            if task.error then
+                table.insert(self.failed, task.name)
+                print("FAIL: " .. task.name .. ": " .. task.error)
+            else
+                print("PASS: " .. task.name)
+            end
+        end
+    end
+
+    if #self.running == 0 then
+        local result
+        if #self.failed == 0 then
+            result = "PASS: all Spine issue #325 regression tests"
+        else
+            result = ("FAIL: %d of %d Spine issue #325 regression tests"):format(#self.failed, #tests)
+        end
+        print(result)
+        go.set("#status", "text", "Spine Additive Drift Test\n" .. result .. self.legend .. "\n\nReload this example to run again.")
+    end
+end
