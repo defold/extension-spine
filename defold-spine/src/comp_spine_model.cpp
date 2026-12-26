@@ -136,7 +136,6 @@ namespace dmSpine
         dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached draw descriptors (inherit blend mode)
         dmArray<uint8_t>                        m_PackedIndexBufferData;
         dmArray<SpineIndexedDrawDesc>           m_DrawDescBuffer;
-        dmArray<SpineIndexedDrawDesc>           m_MergedDrawDescBuffer;
         dmResource::HFactory                    m_Factory;
         spine::SkeletonRenderer*                m_SkeletonRenderer;
         uint32_t                                m_RenderObjectsInUse;
@@ -1676,20 +1675,14 @@ namespace dmSpine
 
         if (use_inherit_blend)
         {
-            uint32_t draw_desc_count = world->m_DrawDescBuffer.Size();
-            if (draw_desc_count > 0)
+            MergeIndexedDrawDescs(world->m_DrawDescBuffer);
+            for (uint32_t i = 0; i < world->m_DrawDescBuffer.Size(); ++i)
             {
-                MergeIndexedDrawDescs(world->m_DrawDescBuffer, world->m_MergedDrawDescBuffer);
-
-                uint32_t merged_size = world->m_MergedDrawDescBuffer.Size();
-                for (int i = 0; i < merged_size; ++i)
-                {
-                    dmRender::RenderObject& ro = AcquireRenderObject(world);
-                    FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material,
-                        SpineBlendModeToRenderBlendMode((spine::BlendMode) world->m_MergedDrawDescBuffer[i].m_BlendMode),
-                        world->m_MergedDrawDescBuffer[i].m_IndexStart,
-                        world->m_MergedDrawDescBuffer[i].m_IndexCount);
-                }
+                const SpineIndexedDrawDesc& desc = world->m_DrawDescBuffer[i];
+                dmRender::RenderObject& ro = AcquireRenderObject(world);
+                FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material,
+                    SpineBlendModeToRenderBlendMode((spine::BlendMode) desc.m_BlendMode),
+                    desc.m_IndexStart, desc.m_IndexCount);
             }
         }
         else

@@ -77,8 +77,6 @@ struct SpineFile
     dmArray<dmSpine::SpineVertex>           m_VertexBuffer;
     dmArray<uint32_t>                       m_IndexBuffer;
     dmArray<dmSpine::SpineIndexedDrawDesc>  m_DrawDescs;
-    dmArray<dmSpine::SpineIndexedDrawDesc>  m_DrawDescScratch;
-    dmArray<dmSpine::SpineIndexedDrawDesc>  m_MergedDrawDescScratch;
     spine::Array<float>                     m_BoundsScratch;
     uint32_t                                m_VertexBufferVersion;
     uint32_t                                m_IndexBufferVersion;
@@ -794,22 +792,8 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
 
     if (use_index_buffer)
     {
-        file->m_DrawDescScratch.SetSize(0);
-        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescScratch);
-
-        MergeIndexedDrawDescs(file->m_DrawDescScratch, file->m_MergedDrawDescScratch);
-
-        uint32_t merged_draw_desc_count = file->m_MergedDrawDescScratch.Size();
-        if (file->m_DrawDescs.Capacity() < merged_draw_desc_count)
-        {
-            uint32_t new_capacity = dmMath::Max(merged_draw_desc_count, dmMath::Max(16U, file->m_DrawDescs.Capacity() * 2));
-            file->m_DrawDescs.SetCapacity(new_capacity);
-        }
-        file->m_DrawDescs.SetSize(merged_draw_desc_count);
-        if (merged_draw_desc_count > 0)
-        {
-            memcpy(file->m_DrawDescs.Begin(), file->m_MergedDrawDescScratch.Begin(), merged_draw_desc_count * sizeof(dmSpine::SpineIndexedDrawDesc));
-        }
+        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescs);
+        MergeIndexedDrawDescs(file->m_DrawDescs);
     }
     else
     {

@@ -178,38 +178,28 @@ void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spin
     bounds.maxY = -FLT_MAX;
 }
 
-void MergeIndexedDrawDescs(const dmArray<SpineIndexedDrawDesc>& src, dmArray<SpineIndexedDrawDesc>& dst)
+void MergeIndexedDrawDescs(dmArray<SpineIndexedDrawDesc>& descs)
 {
-    if (dst.Capacity() < src.Size())
-    {
-        uint32_t new_capacity = dmMath::Max(src.Size(), dmMath::Max(16U, dst.Capacity() * 2));
-        dst.SetCapacity(new_capacity);
-    }
-    dst.SetSize(src.Size());
-
-    if (src.Size() == 0)
-    {
+    if (descs.Size() < 2)
         return;
-    }
 
-    SpineIndexedDrawDesc* current_draw_desc = dst.Begin();
-    *current_draw_desc = src[0];
-
-    for (int i = 1; i < src.Size(); ++i)
+    // Commands cover consecutive index ranges. The write position never
+    // passes the read position, so compact equal blend modes in place.
+    uint32_t current = 0;
+    for (uint32_t i = 1; i < descs.Size(); ++i)
     {
-        if (current_draw_desc->m_BlendMode == src[i].m_BlendMode)
+        if (descs[current].m_BlendMode == descs[i].m_BlendMode)
         {
-            current_draw_desc->m_IndexCount += src[i].m_IndexCount;
+            descs[current].m_IndexCount += descs[i].m_IndexCount;
         }
         else
         {
-            current_draw_desc++;
-            *current_draw_desc = src[i];
+            ++current;
+            if (current != i)
+                descs[current] = descs[i];
         }
     }
-
-    uint32_t trimmed_size = current_draw_desc - dst.Begin() + 1;
-    dst.SetSize(trimmed_size);
+    descs.SetSize(current + 1);
 }
 
 } // namespace dmSpine
