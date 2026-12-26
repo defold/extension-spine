@@ -679,6 +679,68 @@ static int TestDelayedOverlap(bool interrupted, bool xFirst)
     return 0;
 }
 
+// Resets on separate physics constraints share a property ID, but have no
+// fade weights. Each entry should still evaluate its XY curve only once.
+static int TestInstantTimelineOverlap()
+{
+    using namespace spine;
+    struct CountingTranslation : TranslateTimeline
+    {
+        int m_Calls;
+
+        CountingTranslation() : TranslateTimeline(1, 0, 0), m_Calls(0) {}
+
+        void _apply(BonePose& pose, BonePose& setup, float time, float alpha, MixFrom from, bool add, bool out) override
+        {
+            ++m_Calls;
+            TranslateTimeline::_apply(pose, setup, time, alpha, from, add, out);
+        }
+    };
+
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Animation animation("resets");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    CountingTranslation* xy = new CountingTranslation();
+    xy->setFrame(0, 0, 10, 20);
+    timelines.add(xy);
+    for (int i = 0; i < 2; ++i)
+    {
+        PhysicsConstraintData* physics = new PhysicsConstraintData(i == 0 ? "first" : "second");
+        physics->setBone(*data.getBones()[0]);
+        data.getConstraints().add(physics);
+        PhysicsConstraintResetTimeline* reset = new PhysicsConstraintResetTimeline(1, i);
+        reset->setFrame(0, 0.75f);
+        timelines.add(reset);
+    }
+    animation.setTimelines(timelines, bones);
+    animation.setDuration(1);
+    if (!animation.hasTimeline(timelines[1]->getPropertyIds()[0]))
+    {
+        fprintf(stderr, "Missing physics reset in the animation property index\n");
+        return 1;
+    }
+
+    Skeleton skeleton(data);
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    for (int entries = 1; entries <= 3; ++entries)
+    {
+        state.setAnimation(0, animation, true).setMixDuration(1);
+        state.update(0.125f);
+        xy->m_Calls = 0;
+        state.apply(skeleton);
+        if (xy->m_Calls != entries)
+        {
+            fprintf(stderr, "Physics resets expected %d XY evaluations, got %d\n", entries, xy->m_Calls);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Global wind and gravity both target index -1. During an interruption,
 // only the wind key should consume the outgoing wind's weight. Applying
 // the same pose again must not pick up a weight from the preceding frame.
@@ -805,6 +867,7 @@ int main()
     failures += TestDelayedOverlap(false, true);
     failures += TestDelayedOverlap(true, false);
     failures += TestDelayedOverlap(true, true);
+    failures += TestInstantTimelineOverlap();
     failures += TestGlobalPhysicsWeights();
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);

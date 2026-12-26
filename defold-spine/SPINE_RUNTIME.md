@@ -36,7 +36,8 @@ Preserve these local changes when updating the runtime.
   Replacing the animation on a current or outgoing entry also rebuilds
   the mix and clears the old timeline's rotation directions.
   Curves with different channel weights reuse Spine's own interpolation for
-  each channel. Ordinary curves are still evaluated once.
+  each channel. Ordinary curves are still evaluated once. Instant timelines
+  such as physics resets stay indexed but do not trigger per-channel mixing.
   Explicit setup and additive overrides still control the entire timeline so
   scripts can supply the base pose.
 - `PathConstraintMixTimeline` and `SliderTimeline` advertise their additive

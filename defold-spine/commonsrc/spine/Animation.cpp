@@ -113,15 +113,18 @@ void Animation::setTimelines(Array<Timeline *> &timelines, Array<int> &bones) {
 	_bones = bones;
 
 	size_t n = timelines.size();
-	size_t propertyCount = 0;
+	_hasOverlappingTimelines = false;
 	_timelineIndices.clear();
 	for (size_t i = 0; i < n; i++) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &propertyIds = timeline->getPropertyIds();
-		propertyCount += propertyIds.size();
+		size_t before = _timelineIndices.size();
 		for (size_t ii = 0; ii < propertyIds.size(); ii++) {
 			_timelineIndices.put(propertyIds[ii], (int) i);
 		}
+		// Instant timelines such as physics resets can share an ID, but
+		// only overlapping curves need per-property fade weights.
+		if (!timeline->getInstant() && _timelineIndices.size() - before < propertyIds.size())
+			_hasOverlappingTimelines = true;
 	}
-	_hasOverlappingTimelines = _timelineIndices.size() < propertyCount;
 }
