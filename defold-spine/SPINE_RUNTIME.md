@@ -16,6 +16,9 @@ Preserve these local changes when updating the runtime.
 - `Animation.h`, `AnimationState.h` and `AnimationState.cpp` expose keyed properties
   and per-channel blend sources. When an earlier track keys only part of a
   bone or color timeline, the remaining channels blend from setup each frame.
+  Crossfades hold only the properties that the next animation replaces.
+  Curves with different channel weights reuse Spine's own interpolation for
+  each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so
   scripts can supply the base pose.
 - `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors

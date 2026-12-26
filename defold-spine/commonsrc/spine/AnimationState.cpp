@@ -114,8 +114,8 @@ bool TrackEntry::getAdditive() {
 }
 
 MixFrom TrackEntry::getTimelineMixFrom(size_t index, size_t propertyIndex) {
-	int mode = _timelineMode[index];
-	if (propertyIndex < 3 && (mode & (AnimationState::SetupChannel << propertyIndex))) return MixFrom_Setup;
+	const TimelineMix &mix = _timelineMix[index];
+	int mode = mix.extra && propertyIndex ? _timelineMix[mix.extra + propertyIndex - 1].mode : mix.mode;
 	return (MixFrom) (mode & AnimationState::Mode);
 }
 
@@ -336,8 +336,7 @@ void TrackEntry::reset() {
 
 	setRendererObject(NULL);
 
-	_timelineMode.clear();
-	_timelineHoldMix.clear();
+	_timelineMix.clear();
 	_timelinesRotation.clear();
 
 	_listener = dummyOnAnimationEventFunc;
@@ -566,40 +565,57 @@ void AnimationState::update(float delta) {
 	_queue->drain();
 }
 
-// Defold: a combined timeline can inherit only some of its channels from earlier
-// entries. Start the others at setup so partial alpha cannot feed back last frame's pose.
-static void setupChannels(Skeleton &skeleton, Timeline &timeline, int mask) {
+float AnimationState::mixAlpha(const TimelineMix &mix, float alphaMix, float alphaHold) {
+	if (!(mix.mode & Hold)) return alphaMix;
+	return mix.holdMix ? alphaHold * (1 - mix.holdMix->mix()) : alphaHold;
+}
+
+// A combined curve can hold one channel while fading another. Reuse the
+// timeline's interpolation and scale sign rules, keeping only the result for
+// each channel. These bone and color curves never emit events.
+float AnimationState::applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float alphaMix, float alphaHold, bool out) {
+	Timeline &timeline = *entry._animation->_timelines[index];
 	Array<PropertyId> &ids = timeline.getPropertyIds();
-	for (size_t i = 0; mask; ++i, mask >>= 1) {
-		if (!(mask & 1)) continue;
-		Property type = (Property) (ids[i] >> 32);
-		unsigned int index = (unsigned int) ids[i];
-		if (type == Property_Rgb || type == Property_Alpha || type == Property_Rgb2) {
-			Slot &slot = *skeleton.getSlots()[index];
-			if (!slot.getBone().isActive()) return;
-			SlotPose &pose = slot.getPose(), &setup = slot.getData().getSetupPose();
-			if (type == Property_Alpha)
-				pose.getColor().a = setup.getColor().a;
-			else {
-				Color &color = type == Property_Rgb ? pose.getColor() : pose.getDarkColor();
-				Color &base = type == Property_Rgb ? setup.getColor() : setup.getDarkColor();
-				color.set(base.r, base.g, base.b);
-			}
-		} else {
-			Bone &bone = *skeleton.getBones()[index];
-			if (!bone.isActive()) return;
-			BonePose &pose = bone.getPose(), &setup = bone.getData().getSetupPose();
-			switch (type) {
-				case Property_X: pose.setX(setup.getX()); break;
-				case Property_Y: pose.setY(setup.getY()); break;
-				case Property_ScaleX: pose.setScaleX(setup.getScaleX()); break;
-				case Property_ScaleY: pose.setScaleY(setup.getScaleY()); break;
-				case Property_ShearX: pose.setShearX(setup.getShearX()); break;
-				case Property_ShearY: pose.setShearY(setup.getShearY()); break;
-				default: break;
-			}
+	const TimelineMix &first = entry._timelineMix[index];
+	float total = 0;
+	auto applyChannel = [&](size_t channel) {
+		const TimelineMix &mix = channel ? entry._timelineMix[first.extra + channel - 1] : first;
+		float alpha = mixAlpha(mix, alphaMix, alphaHold);
+		total += alpha;
+		timeline.apply(skeleton, 0, time, NULL, alpha, (MixFrom) (mix.mode & Mode), entry._additive, out, false);
+	};
+
+	unsigned int target = (unsigned int) ids[0];
+	Property property = (Property) (ids[0] >> 32);
+	if (property == Property_Rgb) {
+		SlotPose &pose = skeleton.getSlots()[target]->getPose();
+		Color &light = pose.getColor(), &dark = pose.getDarkColor();
+		float initialAlpha = light.a;
+		Color initialDark = dark;
+		applyChannel(0);
+		Color result = light;
+		if ((ids[1] >> 32) == Property_Alpha) {
+			light.a = initialAlpha;
+			applyChannel(1);
+			result.a = light.a;
 		}
+		if ((ids[ids.size() - 1] >> 32) == Property_Rgb2) {
+			dark = initialDark;
+			applyChannel(ids.size() - 1);
+		}
+		light = result;
+	} else {
+		BonePose &pose = skeleton.getBones()[target]->getPose();
+		float &x = property == Property_X ? pose._x : property == Property_ScaleX ? pose._scaleX : pose._shearX;
+		float &y = property == Property_X ? pose._y : property == Property_ScaleX ? pose._scaleY : pose._shearY;
+		float initialY = y;
+		applyChannel(0);
+		float resultX = x;
+		y = initialY;
+		applyChannel(1);
+		x = resultX;
 	}
+	return total;
 }
 
 bool AnimationState::apply(Skeleton &skeleton) {
@@ -648,7 +664,6 @@ bool AnimationState::apply(Skeleton &skeleton) {
 					timeline->apply(skeleton, animationLast, applyTime, applyEvents, alpha, MixFrom_Setup, false, false, false);
 			}
 		} else {
-			Array<int> &timelineMode = current._timelineMode;
 			bool retainAttachments = !mixOut && alpha >= current._alphaAttachmentThreshold;
 			bool add = current._additive, shortestRotation = add || current._shortestRotation;
 			bool firstFrame = !shortestRotation && current._timelinesRotation.size() != timelines.size() << 1;
@@ -659,9 +674,12 @@ bool AnimationState::apply(Skeleton &skeleton) {
 				Timeline *timeline = timelines[ii];
 				assert(timeline);
 
-				int mode = timelineMode[ii];
-				if (mode >= SetupChannel) setupChannels(skeleton, *timeline, mode / SetupChannel);
-				MixFrom mixFrom = (MixFrom) (mode & Mode);
+				const TimelineMix &mix = current._timelineMix[ii];
+				if (mix.extra) {
+					applySplitTimeline(current, ii, skeleton, applyTime, alpha, alpha, mixOut);
+					continue;
+				}
+				MixFrom mixFrom = (MixFrom) (mix.mode & Mode);
 
 				if (!shortestRotation && timeline->getRTTI().isExactly(RotateTimeline::rtti))
 					applyRotateTimeline(static_cast<RotateTimeline *>(timeline), skeleton, applyTime, alpha, mixFrom, timelinesRotation, ii << 1,
@@ -1017,8 +1035,6 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
 
 	Array<Timeline *> &timelines = from->_animation->_timelines;
 	size_t timelineCount = timelines.size();
-	Array<int> &timelineMode = from->_timelineMode;
-	Array<TrackEntry *> &timelineHoldMix = from->_timelineHoldMix;
 
 	bool retainAttachments = mix < from->_mixAttachmentThreshold, drawOrder = mix < from->_mixDrawOrderThreshold;
 	bool add = from->_additive, shortestRotation = add || from->_shortestRotation;
@@ -1037,17 +1053,14 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
 	from->_totalAlpha = 0;
 	for (size_t i = 0; i < timelineCount; i++) {
 		Timeline *timeline = timelines[i];
-		int mode = timelineMode[i];
-		if (mode >= SetupChannel) setupChannels(skeleton, *timeline, mode / SetupChannel);
-		MixFrom mixFrom = (MixFrom) (mode & Mode);
-		float alpha;
-		if ((mode & Hold) != 0) {
-			TrackEntry *holdMix = timelineHoldMix[i];
-			alpha = holdMix == NULL ? alphaHold : alphaHold * (1 - holdMix->mix());
-		} else {
-			if (!drawOrder && timeline->getRTTI().isExactly(DrawOrderTimeline::rtti) && mixFrom == MixFrom_Current) continue;
-			alpha = alphaMix;
+		const TimelineMix &timelineMix = from->_timelineMix[i];
+		if (timelineMix.extra) {
+			from->_totalAlpha += applySplitTimeline(*from, i, skeleton, applyTime, alphaMix, alphaHold, true);
+			continue;
 		}
+		MixFrom mixFrom = (MixFrom) (timelineMix.mode & Mode);
+		if (!drawOrder && timeline->getRTTI().isExactly(DrawOrderTimeline::rtti) && mixFrom == MixFrom_Current) continue;
+		float alpha = mixAlpha(timelineMix, alphaMix, alphaHold);
 		from->_totalAlpha += alpha;
 		if (!shortestRotation && timeline->getRTTI().isExactly(RotateTimeline::rtti)) {
 			applyRotateTimeline((RotateTimeline *) timeline, skeleton, applyTime, alpha, mixFrom, timelinesRotation, i << 1, firstFrame);
@@ -1232,38 +1245,41 @@ void AnimationState::animationsChanged() {
 void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 	Array<Timeline *> &timelines = entry->_animation->_timelines;
 	size_t timelinesCount = timelines.size();
-	Array<int> &timelineMode = entry->_timelineMode;
-	timelineMode.setSize(timelinesCount, 0);
-	entry->_timelineHoldMix.clear();
-	Array<TrackEntry *> &timelineHoldMix = entry->_timelineHoldMix;
-	timelineHoldMix.setSize(timelinesCount, NULL);
-	bool add = entry->_additive;
+	Array<TimelineMix> &mixes = entry->_timelineMix;
+	mixes.setSize(timelinesCount, TimelineMix());
 	TrackEntry *to = entry->_mixingTo;
 
 	for (size_t i = 0; i < timelinesCount; ++i) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &ids = timeline->getPropertyIds();
 		int mixFrom = from(track, timeline, ids);
-		// An explicit override supplies the base pose for the entire timeline.
 		if (entry->_mixFromOverride) mixFrom = entry->_mixFromOverride(*timeline, (MixFrom) (mixFrom & Mode));
 
-		if (add && timeline->getAdditive()) {
-			timelineMode[i] = mixFrom;
-			continue;
-		}
-
-		// Hold if the next entry will overwrite this property.
-		if (to == NULL || timeline->getInstant() || (to->_additive && timeline->getAdditive()) || !to->_animation->hasTimeline(ids))
-			timelineMode[i] = mixFrom;
-		else {
-			timelineMode[i] = mixFrom | Hold;
-			// Find next entry that doesn't overwrite this property. Its mix fades out the hold, instead of it ending abruptly.
-			for (TrackEntry *next = to->_mixingTo; next != NULL; next = next->_mixingTo) {
-				if ((next->_additive && timeline->getAdditive()) || !next->_animation->hasTimeline(ids)) {
-					timelineHoldMix[i] = next;
-					break;
+		// Bone and color curves have at most three independent channels.
+		// Instant timelines (including draw order folders) stay indivisible.
+		size_t count = !timeline->getInstant() && ids.size() > 1 && ids.size() <= 3 ? ids.size() : 1;
+		TimelineMix channels[3] = {};
+		bool split = false;
+		for (size_t c = 0; c < count; ++c) {
+			TimelineMix &channel = channels[c];
+			channel.mode = mixFrom & (SetupChannel << c) ? Setup : mixFrom & Mode;
+			if (to && ids.size() && !timeline->getInstant() && !(entry->_additive && timeline->getAdditive())) {
+				// Hold only until the first entry that stops replacing this property.
+				for (TrackEntry *next = to; next; next = next->_mixingTo) {
+					if ((next->_additive && timeline->getAdditive()) || !next->_animation->hasTimeline(ids[c])) {
+						if (next != to) channel.holdMix = next;
+						break;
+					}
+					channel.mode |= Hold;
 				}
 			}
+			if (channel.mode != channels[0].mode || channel.holdMix != channels[0].holdMix) split = true;
+		}
+
+		mixes[i] = channels[0];
+		if (split) {
+			mixes[i].extra = (int) mixes.size();
+			for (size_t c = 1; c < count; ++c) mixes.add(channels[c]);
 		}
 	}
 }

@@ -60,7 +60,7 @@ static int TestRGBBeforeFirstKey(spine::MixFrom from, const spine::Color& expect
 
 // A combined timeline must blend from setup on channels that have no earlier
 // writer, while keeping the lower track's contribution on the other channels.
-static int TestPartialBlend()
+static int TestPartialBlend(bool replaceSomeChannels)
 {
     using namespace spine;
     SkeletonData data;
@@ -118,19 +118,31 @@ static int TestPartialBlend()
         }
     }
 
-    // The outgoing timeline still needs a fresh base as its weight decreases.
-    state.setAnimation(1, empty, false).setMixDuration(0.5f);
-    state.update(0.25f);
-    state.apply(skeleton);
-    if (pose.getY() == 21.25f && color.a == 0.875f)
-        return 0;
-    fprintf(stderr, "Partial mix out got Y %g, alpha %g\n", pose.getY(), color.a);
-    return 1;
+    // Replacing X, scale Y and RGB must let Y, scale X and alpha fade out.
+    // Check halfway, at the end and after the outgoing entry is removed.
+    TrackEntry& next = state.setAnimation(1, replaceSomeChannels ? lower : empty, false);
+    next.setMixDuration(0.5f);
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        state.update(0.25f);
+        state.apply(skeleton);
+        float weight = frame == 0 ? 0.25f : 0.0f;
+        if (pose.getX() != 13 + 2 * weight || pose.getY() != 20 + 5 * weight ||
+            pose.getScaleX() != 1 + 0.5f * weight || pose.getScaleY() != 2 - 0.5f * weight ||
+            color.r != weight || color.a != 1 - 0.5f * weight || (frame == 2 && next.getMixingFrom()))
+        {
+            fprintf(stderr, "Partial mix out (replace %d) frame %d got position (%g, %g), scale (%g, %g), red %g, alpha %g\n",
+                    replaceSomeChannels, frame, pose.getX(), pose.getY(), pose.getScaleX(), pose.getScaleY(), color.r, color.a);
+            return 1;
+        }
+    }
+    return 0;
 }
 
 int main()
 {
-    int failures = TestPartialBlend();
+    int failures = TestPartialBlend(false);
+    failures += TestPartialBlend(true);
     failures += TestScaleY(false);
     failures += TestScaleY(true);
     failures += TestRGBBeforeFirstKey(spine::MixFrom_Setup, spine::Color(1, 0.5f, 0, 0.25f));

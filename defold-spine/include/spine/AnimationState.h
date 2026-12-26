@@ -349,8 +349,14 @@ namespace spine {
 		float _alpha, _mixTime, _mixDuration, _totalAlpha;
 		Interpolation *_mixInterpolation;
 		MixFromOverride _mixFromOverride;
-		Array<int> _timelineMode;
-		Array<TrackEntry *> _timelineHoldMix;
+		// One record per timeline. Only curves whose channels mix differently
+		// need extra records, appended after the timeline records.
+		struct TimelineMix {
+			TrackEntry *holdMix;
+			int mode;
+			int extra;
+		};
+		Array<TimelineMix> _timelineMix;
 		Array<float> _timelinesRotation;
 		AnimationStateListener _listener;
 #ifndef SPINE_USE_STD_FUNCTION
@@ -600,6 +606,10 @@ namespace spine {
 		bool updateMixingFrom(TrackEntry *to, float delta);
 
 		float applyMixingFrom(TrackEntry *to, Skeleton &skeleton);
+
+		typedef TrackEntry::TimelineMix TimelineMix;
+		static float mixAlpha(const TimelineMix &mix, float alphaMix, float alphaHold);
+		static float applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float alphaMix, float alphaHold, bool out);
 
 		void queueEvents(TrackEntry *entry, float animationTime);
 
