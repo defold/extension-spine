@@ -112,6 +112,23 @@ local tests = {
         check_position(model, "offset", 14, 22.5)
     end },
 
+    { "delayed additive scale and shear match single-axis curves", function(model)
+        local combined = spine.get_go(model.url, "offset")
+        local separate = spine.get_go(model.url, "ik_target")
+        play(model, "scaled_and_sheared", { track = 2 })
+        wait_frame()
+        wait_frame()
+        check_near(go.get_scale(combined).y, 2, "initial scale")
+        -- Shear X changes the direction of the bone's X axis, exposed as its GO rotation.
+        check_near(go.get_rotation(combined).z, math.sin(math.rad(15)), "initial shear")
+        play(model, "delayed_axes", add({ blend_duration = 0.5 }))
+        for frame = 1, FRAMES do
+            wait_frame()
+            check_near(go.get_scale(combined).y, go.get_scale(separate).y, "scale Y on frame " .. frame)
+            check_near(go.get_rotation(combined).z, go.get_rotation(separate).z, "shear X on frame " .. frame)
+        end
+    end },
+
     { "two additive tracks", function(model)
         play(model, "offset_x", ADD)
         play(model, "offset_xy", add({ track = 3 }))

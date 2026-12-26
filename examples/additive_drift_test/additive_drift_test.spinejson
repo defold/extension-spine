@@ -106,6 +106,30 @@
     }
    }
   },
+  "scaled_and_sheared": {
+   "bones": {
+    "offset": {
+     "scaley": [{ "value": 2 }],
+     "shearx": [{ "value": 30 }]
+    },
+    "ik_target": {
+     "scaley": [{ "value": 2 }],
+     "shearx": [{ "value": 30 }]
+    }
+   }
+  },
+  "delayed_axes": {
+   "bones": {
+    "offset": {
+     "scale": [{ "time": 1, "x": 1, "y": 1 }],
+     "shear": [{ "time": 1, "x": 0, "y": 0 }]
+    },
+    "ik_target": {
+     "scaley": [{ "time": 1, "value": 1 }],
+     "shearx": [{ "time": 1, "value": 0 }]
+    }
+   }
+  },
   "target_0": {
    "bones": {
     "ik_target": {

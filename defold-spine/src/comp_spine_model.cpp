@@ -531,7 +531,7 @@ namespace dmSpine
     }
 
     // Defold supplies the base pose for additive translations, colors and IK.
-    // Multi-axis timelines also need a fresh base when a lower track keys just one axis.
+    // Spine selects the base independently for each scale and shear axis.
     static spine::MixFrom AdditiveMixFrom(spine::Timeline& timeline, spine::MixFrom from)
     {
         spine::Array<spine::PropertyId>& ids = timeline.getPropertyIds();
@@ -546,7 +546,7 @@ namespace dmSpine
             case spine::Property_IkConstraint:
                 return spine::MixFrom_Current;
             default:
-                return timeline.getAdditive() && ids.size() > 1 ? spine::MixFrom_Current : from;
+                return from;
         }
     }
 
