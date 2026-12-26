@@ -22,6 +22,10 @@ Preserve these local changes when updating the runtime.
   A delayed key that leaves the lower track untouched holds nothing until
   playback reaches that key. Interrupted fades account for the weight each
   later key actually applies, including its alpha and any further interruption.
+  The mixer samples each transition once per pose. Fully keyed transitions
+  share their weight across channels. For gaps, delayed keys or additive
+  offsets, the mixer links consecutive writers of each property on the
+  same track when the animations change.
   Curves with different channel weights reuse Spine's own interpolation for
   each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so
@@ -29,6 +33,8 @@ Preserve these local changes when updating the runtime.
 - `PathConstraintMixTimeline` and `SliderTimeline` advertise their additive
   support so the mixer fades the old value while adding the new offset.
   Before its first key an additive offset leaves that fade untouched.
+- `PhysicsConstraintTimeline` keeps the global constraint index in the low
+  32 bits of a property ID, so global wind and gravity have distinct weights.
 - `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors
   and caps batches at 65,536 vertices so rebased 16-bit indices cannot wrap.
 - `Skin.cpp`, `Attachment`, `Slot.cpp` and `SlotPose` count pose references to

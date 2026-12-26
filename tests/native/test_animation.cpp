@@ -352,6 +352,115 @@ static int TestAdditiveConstraintInterruption(bool delayed)
     return failures;
 }
 
+// Each transition has one progress value per pose, even with multiple
+// channels, partial weights and gaps in a chain of interrupted fades.
+static int TestMixProgress(bool gap)
+{
+    using namespace spine;
+    struct CountingInterpolation : Interpolation
+    {
+        int calls = 0;
+        float apply(float a) override
+        {
+            ++calls;
+            return a * a;
+        }
+    } curve;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation keyed("keyed"), empty("empty");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateTimeline* xy = new TranslateTimeline(1, 0, 0);
+    xy->setFrame(0, 0, 100, 20);
+    timelines.add(xy);
+    keyed.setTimelines(timelines, bones);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, keyed, false);
+    state.apply(skeleton);
+    for (int i = 1; i <= 5; ++i)
+    {
+        TrackEntry& entry = state.setAnimation(0, gap && i == 2 ? empty : keyed, false);
+        entry.setMixDuration(1);
+        entry.setMixInterpolation(curve);
+        entry.setAlpha(0.5f);
+        state.update(0.125f);
+        curve.calls = 0;
+        state.apply(skeleton);
+
+        float expected = 1;
+        for (int j = 1; j <= i; ++j)
+        {
+            float t = (i - j + 1) * 0.125f;
+            float target = gap && j == 2 ? 0 : 0.5f;
+            expected += (target - expected) * t * t;
+        }
+        BonePose& pose = skeleton.getRootBone()->getPose();
+        if (curve.calls != i || !(fabsf(pose.getX() - 100 * expected) <= 0.0001f && fabsf(pose.getY() - 20 * expected) <= 0.0001f))
+        {
+            fprintf(stderr, "Mix progress (gap %d) expected %d calls and weight %g, got %d calls and pose (%g, %g)\n",
+                    gap, i, expected, curve.calls, pose.getX(), pose.getY());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Global wind and gravity both target index -1. During an interruption,
+// only the wind key should consume the outgoing wind's weight. Applying
+// the same pose again must not pick up a weight from the preceding frame.
+static int TestGlobalPhysicsWeights()
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    PhysicsConstraintData* physics = new PhysicsConstraintData("physics");
+    physics->setBone(*data.getBones()[0]);
+    physics->setWindGlobal(true);
+    physics->setGravityGlobal(true);
+    data.getConstraints().add(physics);
+    Skeleton skeleton(data);
+    Animation previous("previous"), empty("empty"), next("next");
+    Array<int> bones;
+    Array<Timeline*> timelines;
+    PhysicsConstraintWindTimeline* wind = new PhysicsConstraintWindTimeline(1, 0, -1);
+    wind->setFrame(0, 0, 1);
+    timelines.add(wind);
+    previous.setTimelines(timelines, bones);
+    wind = new PhysicsConstraintWindTimeline(1, 0, -1);
+    wind->setFrame(0, 0, 0);
+    PhysicsConstraintGravityTimeline* gravity = new PhysicsConstraintGravityTimeline(1, 0, -1);
+    gravity->setFrame(0, 0, 0);
+    timelines[0] = wind;
+    timelines.add(gravity);
+    next.setTimelines(timelines, bones);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, previous, false);
+    state.apply(skeleton);
+    state.setAnimation(0, empty, false).setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    state.setAnimation(0, next, false).setMixDuration(1);
+    state.update(0.25f);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        state.apply(skeleton);
+        PhysicsConstraintPose& pose = skeleton.getPhysicsConstraints()[0]->getPose();
+        if (pose.getWind() != 0.375f || pose.getGravity() != 0)
+        {
+            fprintf(stderr, "Global physics pass %d expected (0.375, 0), got (%g, %g)\n", pass, pose.getWind(), pose.getGravity());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Additive tint in Defold supplies its own base and requests Current even
 // without a lower RGB timeline. A late color key must let red fade to white.
 static int TestDelayedTintOverride()
@@ -415,6 +524,9 @@ int main()
     failures += TestInterruptedFade(true, -1, 0.125f, 1, false);
     failures += TestAdditiveConstraintInterruption(false);
     failures += TestAdditiveConstraintInterruption(true);
+    failures += TestMixProgress(false);
+    failures += TestMixProgress(true);
+    failures += TestGlobalPhysicsWeights();
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);
     failures += TestScaleY(true);

@@ -356,6 +356,7 @@ namespace spine {
 			int extra;
 		};
 		Array<TimelineMix> _timelineMix;
+		int _mixOffset; // Index into AnimationState's scratch weights, or -1 for a shared weight.
 		Array<float> _timelinesRotation;
 		AnimationStateListener _listener;
 #ifndef SPINE_USE_STD_FUNCTION
@@ -560,6 +561,7 @@ namespace spine {
 		static const int Mode = 3;
 		static const int Hold = 4;
 		static const int CheckHold = 8;
+		static const int PerProperty = 16;
 
 		static const int AttachSetup = 1;
 		static const int AttachRetain = 2;
@@ -571,7 +573,17 @@ namespace spine {
 		Array<Event *> _events;
 		EventQueue *_queue;
 
-		Map<PropertyId, TrackEntry *> _propertyIDs;
+		struct PropertyState {
+			int owner; // One-based track index.
+			int latest;
+		};
+		struct MixWeight {
+			int previous;
+			float remaining;
+		};
+		Map<PropertyId, PropertyState> _propertyIDs;
+		// Only interrupted tracks with different channel weights need scratch space.
+		Array<MixWeight> _mixWeights;
 		bool _animationsChanged;
 
 		AnimationStateListener _listener;
@@ -600,11 +612,13 @@ namespace spine {
 		/// Returns true when all mixing from entries are complete.
 		bool updateMixingFrom(TrackEntry *to, float delta);
 
-		float applyMixingFrom(TrackEntry *to, Skeleton &skeleton);
+		float applyMixingFrom(TrackEntry *to, Skeleton &skeleton, float fade, float unused);
+		static bool needsPropertyWeights(TrackEntry *track);
+		void computeMixWeights(TrackEntry &entry, float progress, float fade, float nextFade);
 
 		typedef TrackEntry::TimelineMix TimelineMix;
-		static float mixAlpha(const TimelineMix &mix, TrackEntry &entry, Timeline &timeline, size_t channel, float alphaMix, float alphaHold);
-		static float applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float alphaMix, float alphaHold, bool out);
+		float mixAlpha(TrackEntry &entry, size_t index, Timeline &timeline, size_t channel, float faded, float alphaMix, float alphaHold);
+		float applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float faded, float alphaMix, float alphaHold, bool out);
 
 		void queueEvents(TrackEntry *entry, float animationTime);
 
@@ -624,7 +638,7 @@ namespace spine {
 
 		void animationsChanged();
 
-		void computeHold(TrackEntry *entry, TrackEntry *track);
+		void computeHold(TrackEntry *entry, TrackEntry *track, int firstWeight);
 
 		MixFrom from(TrackEntry *track, Timeline *timeline, size_t channel);
 	};

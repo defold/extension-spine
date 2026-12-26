@@ -78,7 +78,7 @@ TrackEntry::TrackEntry()
 	  _reverse(false), _shortestRotation(false), _mixedOut(false), _eventThreshold(0), _mixAttachmentThreshold(0), _alphaAttachmentThreshold(0),
 	  _mixDrawOrderThreshold(0), _animationStart(0), _animationEnd(0), _animationLast(0), _nextAnimationLast(0), _delay(0), _trackTime(0),
 	  _trackLast(0), _nextTrackLast(0), _trackEnd(0), _timeScale(1.0f), _alpha(0), _mixTime(0), _mixDuration(0), _totalAlpha(0),
-	  _mixInterpolation(&Interpolation::linear()), _mixFromOverride(NULL), _listener(dummyOnAnimationEventFunc), SP_ANIMATION_LISTENER_USER_DATA_CTOR _listenerObject(NULL),
+	  _mixInterpolation(&Interpolation::linear()), _mixFromOverride(NULL), _mixOffset(-1), _listener(dummyOnAnimationEventFunc), SP_ANIMATION_LISTENER_USER_DATA_CTOR _listenerObject(NULL),
 	  _state(NULL) {
 }
 
@@ -565,48 +565,92 @@ void AnimationState::update(float delta) {
 	_queue->drain();
 }
 
-float AnimationState::mixAlpha(const TimelineMix &mix, TrackEntry &entry, Timeline &timeline, size_t channel, float alphaMix, float alphaHold) {
-	if (!(mix.mode & CheckHold)) return (mix.mode & Hold) ? alphaHold : alphaMix;
-
-	// Each interruption fades the outgoing value. Later keyed timelines also
-	// blend away some of that value when applied. As with alphaHold, divide
-	// out the part they consume, accounting for interruptions of their own.
-	PropertyId id = timeline.getPropertyIds()[channel];
-	float weight = alphaMix, remaining = 1;
-	for (TrackEntry *next = entry._mixingTo; next; next = next->_mixingTo) {
-		float progress = next->mix();
-		if (next != entry._mixingTo) weight *= 1 - progress; // alphaMix includes the first transition.
-
-		float opacity = 0;
-		Animation &animation = *next->_animation;
-		// Additive offsets fade independently and never hold the base pose.
-		bool additive = (entry._additive || next->_additive) && timeline.getAdditive();
-		int *index = additive ? NULL : animation._timelineIndices.get(id);
-		if (index) {
-			Timeline &replacement = *animation._timelines[*index];
-			float time = next->getAnimationTime();
-			if (next->_reverse) time = animation.getDuration() - time;
-			// Current leaves the channel untouched before its first key.
-			if (time >= replacement.getFrames()[0] ||
-				next->getTimelineMixFrom(*index, replacement.getPropertyIds().indexOf(id)) != MixFrom_Current)
-				opacity = next->_alpha;
+// Check once when the track changes. A chain of fully keyed transitions
+// shares one weight across all continuous channels. A delayed key can
+// start or stop replacing its channel on a seek, a loop or a reverse.
+bool AnimationState::needsPropertyWeights(TrackEntry *track) {
+	if (!track->_mixingFrom || !track->_mixingFrom->_mixingFrom) return false;
+	for (TrackEntry *to = track; to->_mixingFrom; to = to->_mixingFrom) {
+		TrackEntry *from = to->_mixingFrom;
+		Array<Timeline *> &timelines = from->_animation->_timelines;
+		for (size_t i = 0; i < timelines.size(); ++i) {
+			Timeline &timeline = *timelines[i];
+			if (timeline.getInstant()) continue;
+			if ((from->_additive || to->_additive) && timeline.getAdditive()) return true;
+			Array<PropertyId> &ids = timeline.getPropertyIds();
+			for (size_t c = 0; c < ids.size(); ++c) {
+				int *index = to->_animation->_timelineIndices.get(ids[c]);
+				if (!index || to->_animation->_timelines[*index]->getFrames()[0] > 0) return true;
+			}
 		}
-		remaining = remaining * (1 - progress) + (1 - opacity) * progress;
 	}
-	return remaining > 0 ? weight / remaining : alphaHold;
+	return false;
+}
+
+// Walk newest to oldest, passing each channel's remaining share directly
+// to the previous timeline that keys it. Missing keys consume no weight.
+// The newest writer starts at 1. Every earlier writer gets a fresh value
+// before the recursion unwinds and applies the timelines oldest first.
+void AnimationState::computeMixWeights(TrackEntry &entry, float progress, float fade, float nextFade) {
+	float time = entry.getAnimationTime();
+	if (entry._reverse) time = entry._animation->getDuration() - time;
+	float unused = fade * progress * (1 - entry._alpha);
+	Array<Timeline *> &timelines = entry._animation->_timelines;
+	for (size_t i = 0; i < timelines.size(); ++i) {
+		Timeline &timeline = *timelines[i];
+		if (timeline.getInstant()) continue;
+		const TimelineMix &first = entry._timelineMix[i];
+		size_t count = first.extra ? timeline.getPropertyIds().size() : 1;
+		bool additive = entry._additive && timeline.getAdditive();
+		for (size_t c = 0; c < count; ++c) {
+			size_t index = c ? first.extra + c - 1 : i;
+			const MixWeight &weight = _mixWeights[entry._mixOffset + index];
+			if (weight.previous < 0) continue;
+			float remaining = weight.remaining;
+			if (!additive && (time >= timeline.getFrames()[0] || (entry._timelineMix[index].mode & Mode) != MixFrom_Current)) {
+				// Replace only this entry's share. Keep the small residual
+				// accurate even when an opaque transition is almost complete.
+				remaining = (remaining - fade) + nextFade + unused;
+			}
+			_mixWeights[weight.previous].remaining = remaining;
+		}
+	}
+}
+
+float AnimationState::mixAlpha(TrackEntry &entry, size_t index, Timeline &timeline, size_t channel, float faded, float alphaMix, float alphaHold) {
+	int mode = entry._timelineMix[index].mode;
+	if (mode & PerProperty) {
+		if (entry._additive && timeline.getAdditive()) return faded;
+		float remaining = _mixWeights[entry._mixOffset + index].remaining;
+		return remaining > 0 ? faded / remaining : alphaHold;
+	}
+	if (!(mode & CheckHold)) return (mode & Hold) ? alphaHold : alphaMix;
+
+	// A single transition to a delayed key needs only the current key time.
+	TrackEntry &to = *entry._mixingTo;
+	PropertyId id = timeline.getPropertyIds()[channel];
+	int replacementIndex = *to._animation->_timelineIndices.get(id);
+	Timeline &replacement = *to._animation->_timelines[replacementIndex];
+	float time = to.getAnimationTime();
+	if (to._reverse) time = to._animation->getDuration() - time;
+	if (time < replacement.getFrames()[0] &&
+		to.getTimelineMixFrom(replacementIndex, replacement.getPropertyIds().indexOf(id)) == MixFrom_Current)
+		return alphaMix;
+	return alphaHold;
 }
 
 // A combined curve can hold one channel while fading another. Reuse the
 // timeline's interpolation and scale sign rules, keeping only the result for
 // each channel. These bone and color curves never emit events.
-float AnimationState::applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float alphaMix, float alphaHold, bool out) {
+float AnimationState::applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float faded, float alphaMix, float alphaHold, bool out) {
 	Timeline &timeline = *entry._animation->_timelines[index];
 	Array<PropertyId> &ids = timeline.getPropertyIds();
 	const TimelineMix &first = entry._timelineMix[index];
 	float total = 0;
 	auto applyChannel = [&](size_t channel) {
-		const TimelineMix &mix = channel ? entry._timelineMix[first.extra + channel - 1] : first;
-		float alpha = mixAlpha(mix, entry, timeline, channel, alphaMix, alphaHold);
+		size_t mixIndex = channel ? first.extra + channel - 1 : index;
+		const TimelineMix &mix = entry._timelineMix[mixIndex];
+		float alpha = mixAlpha(entry, mixIndex, timeline, channel, faded, alphaMix, alphaHold);
 		total += alpha;
 		timeline.apply(skeleton, 0, time, NULL, alpha, (MixFrom) (mix.mode & Mode), entry._additive, out, false);
 	};
@@ -664,7 +708,7 @@ bool AnimationState::apply(Skeleton &skeleton) {
 		float alpha = current._alpha;
 		bool mixOut = false;
 		if (current._mixingFrom != NULL) {
-			alpha *= applyMixingFrom(currentP, skeleton);
+			alpha *= applyMixingFrom(currentP, skeleton, 1, 0);
 		} else if (current._trackTime >= current._trackEnd && current._next == NULL) {
 			alpha = 0;// Set to setup pose the last time the entry will be applied.
 			mixOut = true;
@@ -702,7 +746,7 @@ bool AnimationState::apply(Skeleton &skeleton) {
 
 				const TimelineMix &mix = current._timelineMix[ii];
 				if (mix.extra) {
-					applySplitTimeline(current, ii, skeleton, applyTime, alpha, alpha, mixOut);
+					applySplitTimeline(current, ii, skeleton, applyTime, alpha, alpha, alpha, mixOut);
 					continue;
 				}
 				MixFrom mixFrom = (MixFrom) (mix.mode & Mode);
@@ -1051,13 +1095,25 @@ bool AnimationState::updateMixingFrom(TrackEntry *to, float delta) {
 	return false;
 }
 
-float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
+float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton, float fade, float unused) {
 	TrackEntry *from = to->_mixingFrom;
-	float fromMix = from->_mixingFrom != NULL ? applyMixingFrom(from, skeleton) : 1;
+	// Each newer transition leaves (1 - mix) of the outgoing pose. Carry
+	// that product down the chain so each transition is sampled only once.
 	float mix = to->mix();
-
-	float a = from->_alpha * fromMix, keep = 1 - mix * to->_alpha;
+	float nextFade = fade * (1 - mix);
+	if (to->_mixOffset >= 0) {
+		computeMixWeights(*to, mix, fade, nextFade);
+	} else {
+		// All later keys replace the same channels. Only partial alpha
+		// leaves a share of the lower pose in addition to the fade.
+		unused += fade * mix * (1 - to->_alpha);
+	}
+	float fromMix = from->_mixingFrom ? applyMixingFrom(from, skeleton, nextFade, unused) : 1;
+	float a = from->_alpha * fromMix, faded = a * nextFade;
+	float keep = 1 - mix * to->_alpha;
 	float alphaMix = a * (1 - mix), alphaHold = keep > 0 ? alphaMix / keep : a;
+	if (to->_mixingTo && to->_mixOffset < 0 && nextFade + unused > 0)
+		alphaHold = a * (nextFade / (nextFade + unused));
 
 	Array<Timeline *> &timelines = from->_animation->_timelines;
 	size_t timelineCount = timelines.size();
@@ -1081,12 +1137,12 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
 		Timeline *timeline = timelines[i];
 		const TimelineMix &timelineMix = from->_timelineMix[i];
 		if (timelineMix.extra) {
-			from->_totalAlpha += applySplitTimeline(*from, i, skeleton, applyTime, alphaMix, alphaHold, true);
+			from->_totalAlpha += applySplitTimeline(*from, i, skeleton, applyTime, faded, alphaMix, alphaHold, true);
 			continue;
 		}
 		MixFrom mixFrom = (MixFrom) (timelineMix.mode & Mode);
 		if (!drawOrder && timeline->getRTTI().isExactly(DrawOrderTimeline::rtti) && mixFrom == MixFrom_Current) continue;
-		float alpha = mixAlpha(timelineMix, *from, *timeline, 0, alphaMix, alphaHold);
+		float alpha = mixAlpha(*from, i, *timeline, 0, faded, alphaMix, alphaHold);
 		from->_totalAlpha += alpha;
 		if (!shortestRotation && timeline->getRTTI().isExactly(RotateTimeline::rtti)) {
 			applyRotateTimeline((RotateTimeline *) timeline, skeleton, applyTime, alpha, mixFrom, timelinesRotation, i << 1, firstFrame);
@@ -1252,28 +1308,32 @@ void AnimationState::clearNext(TrackEntry *entry) {
 
 void AnimationState::animationsChanged() {
 	_animationsChanged = false;
+	_mixWeights.clear();
 
 	for (size_t i = 0, n = _tracks.size(); i < n; ++i) {
 		TrackEntry *track = _tracks[i];
 		if (!track || track->_delay > 0) continue;
 		TrackEntry *entry = track;
 
+		int firstWeight = needsPropertyWeights(track) ? (int) _mixWeights.size() : -1;
 		while (entry->_mixingFrom != NULL) entry = entry->_mixingFrom;
 
 		do {
-			computeHold(entry, track);
+			computeHold(entry, track, firstWeight);
 			entry = entry->_mixingTo;
 		} while (entry != NULL);
 	}
 	_propertyIDs.clear();
 }
 
-void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
+void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track, int firstWeight) {
 	Array<Timeline *> &timelines = entry->_animation->_timelines;
 	size_t timelinesCount = timelines.size();
 	Array<TimelineMix> &mixes = entry->_timelineMix;
 	mixes.setSize(timelinesCount, TimelineMix());
 	TrackEntry *to = entry->_mixingTo;
+	entry->_mixOffset = firstWeight < 0 ? -1 : (int) _mixWeights.size();
+	if (firstWeight >= 0) _mixWeights.setSize(_mixWeights.size() + timelinesCount, MixWeight{-1, 1});
 
 	for (size_t i = 0; i < timelinesCount; ++i) {
 		Timeline *timeline = timelines[i];
@@ -1288,9 +1348,19 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 			TimelineMix &channel = channels[c];
 			MixFrom base = from(track, timeline, c);
 			channel.mode = entry->_mixFromOverride ? entry->_mixFromOverride(*timeline, base) : base;
-			if (to && ids.size() && !timeline->getInstant()) {
-				if (to->_mixingTo) {
-					channel.mode |= CheckHold;
+			if (firstWeight >= 0 && ids.size() && !timeline->getInstant()) {
+				// Weights parallel the timeline records, including split channels.
+				// Indices remain valid when growing the array. Never link tracks.
+				int index = c ? (int) _mixWeights.size() : entry->_mixOffset + (int) i;
+				if (c) _mixWeights.add(MixWeight{-1, 1});
+				PropertyState &property = *_propertyIDs.get(ids[c]);
+				if (property.latest >= firstWeight) _mixWeights[index].previous = property.latest;
+				property.latest = index;
+				if (to) channel.mode |= PerProperty;
+				if (count > 1) split = true;
+			} else if (to && ids.size() && !timeline->getInstant()) {
+				if (track->_mixingFrom && track->_mixingFrom->_mixingFrom) {
+					channel.mode |= Hold;
 				} else if (!((entry->_additive || to->_additive) && timeline->getAdditive())) {
 					int *index = to->_animation->_timelineIndices.get(ids[c]);
 					if (index) {
@@ -1313,23 +1383,25 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 }
 
 MixFrom AnimationState::from(TrackEntry *track, Timeline *timeline, size_t channel) {
+	// putMissing returns a zero-initialized value for a new property.
+	PropertyState current = {track->_trackIndex + 1, -1};
 	Array<PropertyId> &ids = timeline->getPropertyIds();
 	if (!timeline->getRTTI().isExactly(DrawOrderFolderTimeline::rtti)) {
 		// Before the first key a previous entry on this track fades to setup,
 		// while a value supplied by a lower track must be left alone.
 		if (!ids.size()) return MixFrom_Setup;
-		TrackEntry *owner = _propertyIDs.putMissing(ids[channel], track);
+		int owner = _propertyIDs.putMissing(ids[channel], current).owner;
 		if (!owner) return MixFrom_Setup;
-		return owner == track ? MixFrom_First : MixFrom_Current;
+		return owner == current.owner ? MixFrom_First : MixFrom_Current;
 	}
 
 	// A folder sets a single draw order for all its slots.
 	MixFrom base = MixFrom_Setup;
 	for (size_t i = 0; i < ids.size(); ++i) {
-		TrackEntry *owner = _propertyIDs.putMissing(ids[i], track);
-		if (owner && base != MixFrom_Current) base = owner == track ? MixFrom_First : MixFrom_Current;
+		int owner = _propertyIDs.putMissing(ids[i], current).owner;
+		if (owner && base != MixFrom_Current) base = owner == current.owner ? MixFrom_First : MixFrom_Current;
 	}
-	TrackEntry **first = _propertyIDs.get(DrawOrderTimeline::getPropertyId());
-	if (first && *first != track) return MixFrom_Current;
+	PropertyState *first = _propertyIDs.get(DrawOrderTimeline::getPropertyId());
+	if (first && first->owner != current.owner) return MixFrom_Current;
 	return first && base == MixFrom_Setup ? MixFrom_First : base;
 }
