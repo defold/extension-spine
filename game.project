@@ -1,5 +1,6 @@
 [bootstrap]
 main_collection = /main/main.collectionc
+render = /examples/draw_passes/draw_passes.renderc
 
 [script]
 shared_state = 1
@@ -20,19 +21,16 @@ input_method = HiddenInputField
 
 [project]
 title = extension-spine
-custom_resources = custom_res
-dependencies#0 = https://github.com/britzl/extension-imgui/archive/refs/heads/master.zip
+custom_resources = custom_res,assets/spineboy/spineboy-pro.skel
+dependencies#0 = https://github.com/defold/extension-imgui/archive/refs/heads/master.zip
 
 [library]
 include_dirs = defold-spine
-defold_min_version = 1.13.1
+defold_min_version = 1.14.1
 
 [input]
 game_binding = /imgui.input_bindingc
 gamepads = /builtins/input/default.gamepadsc
-
-[native_extension]
-app_manifest = /imgui.appmanifest
 
 [collection_proxy]
 max_count = 24

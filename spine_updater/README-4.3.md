@@ -3,13 +3,15 @@
 `upgrade_samples_43.py` reproduces the project sample-data upgrade without
 disabling or weakening the Spine runtime's version compatibility check.
 
-The official coin, owl, spineboy, and celestial-circus JSON exports come from
+The official JSON and binary exports come from
 the Esoteric Software `spine-runtimes` repository, branch `4.3`, commit
-`dc4a91bdb06ad83f90ecdf794f4fe47dd04812e5` (2026-07-14):
+[`a58210a5`](https://github.com/EsotericSoftware/spine-runtimes/commit/a58210a5f2e4230ddf3a4286b3161d23ba773af0) (2026-12-24).
 
 - `examples/coin/export/coin-pro.json`
 - `examples/owl/export/owl-pro.json`
 - `examples/spineboy/export/spineboy-pro.json`
+- `examples/spineboy/export/spineboy-pro.skel`
+- `examples/tank/export/tank-pro.json`
 - `examples/celestial-circus/export/celestial-circus-pro.json`
 
 The two files under `assets/mix_skins/spineboy` use that official 4.3 spineboy
@@ -31,15 +33,18 @@ no constraints and use only JSON fields accepted unchanged by the 4.3 parser.
 For these five files, the updater changes only `skeleton.spine` to `4.3` and
 asserts that no other parsed JSON value changes.
 
-To reproduce from an upstream checkout at the recorded commit:
+In the additive drift regression sample, the updater moves the setup IK
+constraint into the 4.3 `constraints` array and preserves the animation timelines.
+
+Run the updater from the project root using the recorded upstream revision.
 
 ```sh
 git clone --branch 4.3 https://github.com/EsotericSoftware/spine-runtimes.git
-git -C spine-runtimes checkout dc4a91bdb06ad83f90ecdf794f4fe47dd04812e5
+git -C spine-runtimes checkout a58210a5f2e4230ddf3a4286b3161d23ba773af0
 python3 spine_updater/upgrade_samples_43.py spine-runtimes/examples
 ```
 
 The updater validates the complete project `.spinejson` manifest, JSON syntax,
 4.3 version prefixes, required bones/skins/animations, custom skin and
 constraint references, constraint ordering, and unchanged atlas attachment
-path sets for the four official samples.
+path sets for the five official JSON samples.

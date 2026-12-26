@@ -1,6 +1,8 @@
 #include <common/spine_loader.h>
 
+#include <limits.h>
 #include <math.h>
+#include <string.h>
 
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/log.h>
@@ -14,6 +16,7 @@
 #include <spine/PointAttachment.h>
 #include <spine/RegionAttachment.h>
 #include <spine/Sequence.h>
+#include <spine/SkeletonBinary.h>
 #include <spine/SkeletonData.h>
 #include <spine/SkeletonJson.h>
 #include <spine/Skin.h>
@@ -168,6 +171,8 @@ namespace dmSpine
         m_DefaultPage->height = 1;
         m_DefaultRegion = new spine::AtlasRegion();
         m_DefaultRegion->setPage(m_DefaultPage);
+        m_DefaultRegion->setU2(1.0f);
+        m_DefaultRegion->setV2(1.0f);
         m_DefaultRegion->setOriginalWidth(1);
         m_DefaultRegion->setOriginalHeight(1);
         m_DefaultRegion->setPackedWidth(1);
@@ -341,35 +346,56 @@ namespace dmSpine
         delete loader;
     }
 
-    spine::SkeletonData* ReadSkeletonJsonData(spine::AttachmentLoader* attachment_loader,
-                                               const char* path,
-                                               void* json_data)
+    spine::SkeletonData* ReadSkeletonData(DefoldAtlasAttachmentLoader* loader, const char* path,
+                                          const void* data, size_t size, bool null_terminated)
     {
-        if (!attachment_loader || !json_data)
-        {
-            dmLogError("Failed to read Spine skeleton for %s: invalid loader or JSON data", path ? path : "<unknown>");
-            return 0;
-        }
-
-        DefoldAtlasAttachmentLoader* loader = static_cast<DefoldAtlasAttachmentLoader*>(attachment_loader);
         loader->ClearError();
-
-        spine::SkeletonJson skeleton_json(*attachment_loader);
-        spine::SkeletonData* skeleton_data = skeleton_json.readSkeletonData((const char*) json_data);
-        if (!skeleton_data)
+        spine::SkeletonData* skeleton = 0;
+        const char* ext = path ? strrchr(path, '.') : 0;
+        if (ext && (strcmp(ext, ".skel") == 0 || strcmp(ext, ".skelc") == 0))
         {
-            loader->SetError(skeleton_json.getError());
-            dmLogError("Failed to read Spine skeleton for %s: %s", path ? path : "<unknown>", loader->GetError());
-            return 0;
+            if (!data || size < 9)
+                loader->SetError("binary skeleton is truncated");
+            else if (size > INT_MAX)
+                loader->SetError("binary skeleton is too large");
+            else
+            {
+                spine::SkeletonBinary binary(*loader);
+                skeleton = binary.readSkeletonData((const unsigned char*)data, (int)size);
+                if (!skeleton)
+                    loader->SetError(binary.getError());
+            }
+        }
+        else if (data && size && size < SIZE_MAX)
+        {
+            // Only the JSON reader expects a NUL-terminated buffer.
+            char* copy = 0;
+            if (!null_terminated)
+            {
+                copy = new char[size + 1];
+                memcpy(copy, data, size);
+                copy[size] = 0;
+                data = copy;
+            }
+            spine::SkeletonJson json(*loader);
+            skeleton = json.readSkeletonData((const char*)data);
+            delete[] copy;
+            if (!skeleton)
+                loader->SetError(json.getError());
         }
 
-        if (loader->GetError()[0] != 0)
+        // The C++ JSON reader can return an empty skeleton for malformed input.
+        if (skeleton && skeleton->getBones().size() == 0)
+            loader->SetError("Spine skeleton has no root bone");
+        if (!skeleton || loader->GetError()[0])
         {
+            if (!loader->GetError()[0])
+                loader->SetError("Invalid Spine skeleton data");
             dmLogError("Failed to read Spine skeleton for %s: %s", path ? path : "<unknown>", loader->GetError());
-            delete skeleton_data;
+            delete skeleton;
             return 0;
         }
-        return skeleton_data;
+        return skeleton;
     }
 
 } // namespace dmSpine

@@ -161,6 +161,16 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "tank_black_tint_proxy"
+  data: "embedded_components {\n"
+  "  id: \"collection_proxy\"\n"
+  "  type: \"collectionproxy\"\n"
+  "  data: \"collection: \\\"/examples/tank_black_tint/tank_black_tint.collection\\\"\\n"
+  "\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "swap_spinescene_proxy"
   data: "embedded_components {\n"
   "  id: \"collection_proxy\"\n"
@@ -191,6 +201,16 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "draw_passes_proxy"
+  data: "embedded_components {\n"
+  "  id: \"collection_proxy\"\n"
+  "  type: \"collectionproxy\"\n"
+  "  data: \"collection: \\\"/examples/draw_passes/draw_passes.collection\\\"\\n"
+  "\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "performance_test_proxy"
   data: "embedded_components {\n"
   "  id: \"collection_proxy\"\n"
@@ -199,4 +219,20 @@ embedded_instances {
   "\"\n"
   "}\n"
   ""
+}
+embedded_instances {
+  id: "bone_scene_swap_test_proxy"
+  data: "embedded_components {\n"
+  "  id: \"collection_proxy\"\n"
+  "  type: \"collectionproxy\"\n"
+  "  data: \"collection: \\\"/examples/bone_scene_swap_test/bone_scene_swap_test.collection\\\"\\n\"\n"
+  "}\n"
+}
+embedded_instances {
+  id: "additive_drift_test_proxy"
+  data: "embedded_components {\n"
+  "  id: \"collection_proxy\"\n"
+  "  type: \"collectionproxy\"\n"
+  "  data: \"collection: \\\"/examples/additive_drift_test/additive_drift_test.collection\\\"\\n\"\n"
+  "}\n"
 }

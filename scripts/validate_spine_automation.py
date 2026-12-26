@@ -54,7 +54,7 @@ REQUIRED_CAPABILITIES = (
 UNEXPECTED_LOG_PATTERNS = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
-        r"(?:^|\s)(?:ERROR|FATAL):",
+        r"(?:^|\s)(?:ERROR|FATAL|FAIL):",
         r"\bSCRIPT ERROR\b",
         r"\bstack traceback:\b",
         r"\bassertion failed\b",
@@ -88,10 +88,14 @@ EXAMPLES = (
     Example(10, "Physics", "physics_proxy", 1, "Physics Example", observe_seconds=0.4, exercise="physics"),
     Example(11, "GUI Spine Demo", "gui_spine_demo_proxy", 0, "GUI Spine Demo Example", observe_seconds=0.35),
     Example(12, "MixBlend 'Add' Demo", "owl_mix_blend_add_proxy", 1, observe_seconds=0.45, exercise="owl"),
-    Example(13, "Swap Spine Scenes", "swap_spinescene_proxy", 3, observe_seconds=3.25, exercise="swap"),
-    Example(14, "Instances", "instances", 6),
-    Example(15, "Bones", "bones", 2, observe_seconds=1.1, exercise="bones"),
-    Example(16, "Performance Test", "performance_test_proxy", 1800, label_contains="Spineboy models: 1800", observe_seconds=0.4),
+    Example(13, "Tank Black Tint", "tank_black_tint_proxy", 1),
+    Example(14, "Swap Spine Scenes", "swap_spinescene_proxy", 3, observe_seconds=4.25, exercise="swap"),
+    Example(15, "Bone Scene Swap Test", "bone_scene_swap_test_proxy", 0, label_contains="PASS: all issue #300 regression checks"),
+    Example(16, "Additive Drift Test", "additive_drift_test_proxy", 40, label_contains="PASS: all Spine issue #325 regression tests"),
+    Example(17, "Instances", "instances", 6),
+    Example(18, "Bones", "bones", 2, observe_seconds=1.1, exercise="bones"),
+    Example(19, "Performance Test", "performance_test_proxy", 1800, label_contains="Spineboy models: 1800", observe_seconds=0.4),
+    Example(20, "Draw Passes", "draw_passes_proxy", 1000, observe_seconds=3.5),
 )
 
 
@@ -628,7 +632,7 @@ def validate_example(
     game.mark("extension_spine_example_started", {"index": example.index})
     try:
         result["navigation"] = load_example(game, example, timeout)
-        count_timeout = max(timeout, 60.0) if example.index == 16 else timeout
+        count_timeout = max(timeout, 60.0) if example.spinemodel_count >= 1000 else timeout
         observed_count = game.wait_for_count(
             example.spinemodel_count,
             timeout=count_timeout,

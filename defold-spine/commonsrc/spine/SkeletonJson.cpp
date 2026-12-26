@@ -175,8 +175,8 @@ SkeletonData *SkeletonJson::readSkeletonData(const char *json) {
 
 	root = new (__FILE__, __LINE__) Json(json);
 
-	if (!root) {
-		setError(NULL, "Invalid skeleton JSON: ", Json::getError());
+	if (!root || root->_type != Json::JSON_OBJECT) {
+		setError(root, "Invalid skeleton JSON", "");
 		return NULL;
 	}
 
@@ -186,10 +186,11 @@ SkeletonData *SkeletonJson::readSkeletonData(const char *json) {
 	if (skeleton) {
 		skeletonData->_hash = Json::getString(skeleton, "hash", 0);
 		skeletonData->_version = Json::getString(skeleton, "spine", 0);
+		if (skeletonData->_version.isEmpty()) SKELETON_JSON_ERROR(root, "Skeleton version is missing", "");
 		if (!skeletonData->_version.startsWith(SPINE_VERSION_STRING)) {
 			char errorMsg[255];
 			snprintf(errorMsg, 255, "Skeleton version %s does not match runtime version %s", skeletonData->_version.buffer(), SPINE_VERSION_STRING);
-			SKELETON_JSON_ERROR(NULL, errorMsg, "");
+			SKELETON_JSON_ERROR(root, errorMsg, "");
 		}
 		skeletonData->_x = Json::getFloat(skeleton, "x", 0);
 		skeletonData->_y = Json::getFloat(skeleton, "y", 0);
@@ -204,7 +205,8 @@ SkeletonData *SkeletonJson::readSkeletonData(const char *json) {
 	/* Bones. */
 	bones = Json::getItem(root, "bones");
 	if (bones) {
-		skeletonData->_bones.setSize(bones->_size, 0);
+		// Parent lookup must only visit bones that have already been read.
+		skeletonData->_bones.ensureCapacity(bones->_size);
 		Json *boneMap = bones->_child;
 		for (int bonesCount = 0; boneMap; boneMap = boneMap->_next, ++bonesCount) {
 			BoneData *parent = 0;
@@ -234,7 +236,7 @@ SkeletonData *SkeletonJson::readSkeletonData(const char *json) {
 			data->_iconRotation = Json::getFloat(boneMap, "iconRotation", 0);
 			data->_visible = Json::getBoolean(boneMap, "visible", true);
 
-			skeletonData->_bones[bonesCount] = data;
+			skeletonData->_bones.add(data);
 		}
 	}
 

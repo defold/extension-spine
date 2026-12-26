@@ -16,6 +16,7 @@
             [dynamo.graph :as g]
             [editor.buffers :as buffers]
             [editor.build-target :as bt]
+            [editor.core :as core]
             [editor.defold-project :as project]
             [editor.geom :as geom]
             [editor.gl :as gl]
@@ -40,12 +41,13 @@
             [editor.shaders :as shaders]
             [editor.types :as types]
             [editor.validation :as validation]
-            [editor.workspace :as workspace])
-  (:import [com.dynamo.bob.textureset TextureSetGenerator$UVTransform]
-           [com.jogamp.opengl GL GL2]
+            [editor.workspace :as workspace]
+            [util.coll :as coll])
+  (:import [com.jogamp.opengl GL GL2]
            [editor.gl.shader ShaderLifecycle]
            [editor.types AABB]
            [java.io IOException]
+           [java.lang.reflect InvocationTargetException]
            [java.nio ByteBuffer ByteOrder]
            [javax.vecmath Matrix4d Vector3d]
            [org.apache.commons.io IOUtils]))
@@ -59,9 +61,10 @@
 (def spine-material-path "/defold-spine/assets/spine.material")
 
 (def spine-json-ext "spinejson")
+(def spine-skel-ext "skel")
+(def spine-data-exts [spine-json-ext spine-skel-ext])
 (def spine-scene-ext "spinescene")
 (def spine-model-ext "spinemodel")
-
 
 ; Plugin functions (from Spine.java)
 
@@ -77,14 +80,12 @@
 (def spine-plugin-cls (workspace/load-class! "com.dynamo.bob.pipeline.Spine"))
 (def spine-plugin-exception-cls (workspace/load-class! "com.dynamo.bob.pipeline.Spine$SpineException"))
 (def spine-plugin-pointer-cls (workspace/load-class! "com.dynamo.bob.pipeline.Spine$SpinePointer"))
-(def spine-plugin-aabb-cls (workspace/load-class! "com.dynamo.bob.pipeline.Spine$AABB"))
 (def spine-plugin-blendmode-cls (workspace/load-class! "com.dynamo.spine.proto.Spine$SpineModelDesc$BlendMode"))
 (def spine-plugin-spinescene-cls (workspace/load-class! "com.dynamo.spine.proto.Spine$SpineSceneDesc"))
 (def spine-plugin-spinemodel-cls (workspace/load-class! "com.dynamo.spine.proto.Spine$SpineModelDesc"))
 
 (def byte-array-cls (Class/forName "[B"))
 (def float-array-cls (Class/forName "[F"))
-(def string-array-cls (Class/forName "[Ljava.lang.String;"))
 
 (defn- plugin-invoke-static [^Class cls name types args]
   (let [method (.getMethod cls name types)]
@@ -92,14 +93,14 @@
 
 (defn- plugin-load-file-from-buffer
   ; The instance is garbage collected by Java
-  ([bytes-json path-json bytes-texture-set path-texture-set]
-   (if (instance? byte-array-cls bytes-json)
-     (plugin-invoke-static spine-plugin-cls "SPINE_LoadFileFromBuffer" (into-array Class [byte-array-cls String byte-array-cls String]) [bytes-json path-json bytes-texture-set path-texture-set])
-     (throw (IOException. (str "Couldn't read data from " path-json)))))
-  ([bytes-json path-json]
-   (if (instance? byte-array-cls bytes-json)
-     (plugin-invoke-static spine-plugin-cls "SPINE_LoadFileFromBuffer" (into-array Class [byte-array-cls String]) [bytes-json path-json])
-     (throw (IOException. (str "Couldn't read data from " path-json))))))
+  ([bytes path bytes-texture-set path-texture-set]
+   (if (instance? byte-array-cls bytes)
+     (plugin-invoke-static spine-plugin-cls "SPINE_LoadFileFromBuffer" (into-array Class [byte-array-cls String byte-array-cls String]) [bytes path bytes-texture-set path-texture-set])
+     (throw (IOException. (str "Couldn't read data from " path)))))
+  ([bytes path]
+   (if (instance? byte-array-cls bytes)
+     (plugin-invoke-static spine-plugin-cls "SPINE_LoadFileFromBuffer" (into-array Class [byte-array-cls String]) [bytes path])
+     (throw (IOException. (str "Couldn't read data from " path))))))
 
 (defn- plugin-get-animations [handle]
   (plugin-invoke-static spine-plugin-cls "SPINE_GetAnimations" (into-array Class [spine-plugin-pointer-cls]) [handle]))
@@ -155,7 +156,6 @@
 (defn- plugin-get-draw-descs [handle]
   (plugin-invoke-static spine-plugin-cls "SPINE_GetDrawDescs" (into-array Class [spine-plugin-pointer-cls]) [handle]))
 
-
 (set! *warn-on-reflection* false)
 
 (defn- get-aabb [handle]
@@ -170,8 +170,6 @@
 
 (set! *warn-on-reflection* true)
 
-(def ^:private ^TextureSetGenerator$UVTransform uv-identity (TextureSetGenerator$UVTransform.))
-
 (defn- prop-resource-error [nil-severity _node-id prop-kw prop-value prop-name]
   (or (validation/prop-error nil-severity _node-id prop-kw validation/prop-nil? prop-value prop-name)
       (validation/prop-error :fatal _node-id prop-kw validation/prop-resource-not-exists? prop-value prop-name)))
@@ -179,14 +177,14 @@
 (defn- validate-scene-atlas [_node-id atlas]
   (prop-resource-error :fatal _node-id :atlas atlas "Atlas"))
 
-(defn- is-spine-scene-json-name? [resource prop-name]
+(defn- validate-spine-scene-data-name [resource prop-name]
   (let [path (resource/resource->proj-path resource)]
-    (when (not (str/ends-with? path spine-json-ext))
-      (format "%s file '%s' doesn't end with '.%s'" prop-name path spine-json-ext))))
+    (when-not (coll/any? #(str/ends-with? path (str "." %)) spine-data-exts)
+      (format "%s file '%s' must end with '.%s' or '.%s'" prop-name path spine-json-ext spine-skel-ext))))
 
-(defn- validate-scene-spine-json [_node-id spine-json]
-  (or (prop-resource-error :fatal _node-id :spine-json spine-json "Spine Json")
-      (validation/prop-error :fatal _node-id :spine-json is-spine-scene-json-name? spine-json "Spine Json")))
+(defn- validate-scene-spine-data [_node-id spine-data]
+  (or (prop-resource-error :fatal _node-id :spine-json spine-data "Spine Data")
+      (validation/prop-error :fatal _node-id :spine-json validate-spine-scene-data-name spine-data "Spine Data")))
 
 ;; (g/defnk produce-scene-build-targets
 ;;   [_node-id own-build-errors resource spine-scene-pb atlas dep-build-targets]
@@ -211,7 +209,6 @@
 ;;            :length (get b "length")})
 ;;         (get spine-scene "bones")))
 
-
 (g/defnk produce-spine-scene-pb [_node-id spine-json atlas]
   (protobuf/make-map-without-defaults spine-plugin-spinescene-cls
     :spine-json (resource/resource->proj-path spine-json)
@@ -227,17 +224,20 @@
 ;;                                           (.transform transform p)
 ;;                                           [(.x p) (.y p) (.z p)])))))))
 
-; See SpineVertex
+; Must match the engine-owned GUI BoxVertex layout. darkcolor is intentionally
+; omitted so the editor preview matches GUI runtime rendering.
 (vtx/defvertex vtx-pos-tex-col-index
   (vec3 position)
   (vec2 texcoord0)
   (vec4 color)
   (vec1 page_index))
 
+; Must match dmSpine::SpineVertex.
 (vtx2/defvertex native-vtx-pos-tex-col-index
   (vec3 position)
   (vec2 texcoord0)
   (vec4 color)
+  (vec3 darkcolor)
   (vec1 page_index))
 
 (defn generate-vertex-buffer [verts]
@@ -288,7 +288,6 @@
      :handle handle
      :renderable renderable}))
 
-
 (defn collect-render-groups [renderables]
   (map renderable->render-data renderables))
 
@@ -327,22 +326,21 @@
 
 (set! *warn-on-reflection* true)
 
-
 (defn- render-group-transparent [^GL2 gl render-args override-shader group]
-  (let [renderable (:renderable group)
-        user-data (:user-data renderable)
-        gpu-texture (or (get user-data :gpu-texture) texture/white-pixel)
-        shader (or override-shader (:shader user-data))
-        vb (:vertex-buffer group)
-        ib (:index-buffer group)
-        draw-descs (:draw-descs group)
-        vertex-binding (vtx2/use-with ::spine-trans vb shader)
-        bindings (cond-> [shader gpu-texture vertex-binding]
-                   ib (conj ib))]
-    (gl/with-gl-bindings gl render-args bindings
-      (run! (fn [draw-desc]
-              (do-draw-desc! gl render-args shader renderable draw-desc))
-            draw-descs))))
+  (when-let [vb (:vertex-buffer group)]
+    (let [renderable (:renderable group)
+          user-data (:user-data renderable)
+          gpu-texture (or (get user-data :gpu-texture) texture/white-pixel)
+          shader (or override-shader (:shader user-data))
+          ib (:index-buffer group)
+          draw-descs (:draw-descs group)
+          vertex-binding (vtx2/use-with ::spine-trans vb shader)
+          bindings (cond-> [shader gpu-texture vertex-binding]
+                     ib (conj ib))]
+      (gl/with-gl-bindings gl render-args bindings
+        (run! (fn [draw-desc]
+                (do-draw-desc! gl render-args shader renderable draw-desc))
+              draw-descs)))))
 
 ;; When debugging render using REPL, don't forget to run (dev/clear-caches!)
 ;; Also, it's possible to switch render modes in the Debug Editor using Cmd+T
@@ -377,7 +375,6 @@
                    ;; batching is broken for now so spine components are rendered separately at right places
                    ;; it should be properly fixed in the future
                    :batch-key _node-id                           ;;[gpu-texture material-shader]
-                   :select-batch-key _node-id
                    :user-data {:aabb aabb
                                :spine-scene-pb spine-scene-pb
                                :spine-data-handle spine-data-handle
@@ -395,7 +392,9 @@
 ;;//////////////////////////////////////////////////////////////////////////////////////////////
 
 (g/defnode SpineBone
+  (inherits core/Scope)
   (inherits outline/OutlineNode)
+
   (property name g/Str (dynamic read-only? (g/constantly true)))
   (property position types/Vec3
             (dynamic edit-type (g/constantly {:type types/Vec2}))
@@ -407,11 +406,15 @@
   (property length g/Num
             (dynamic read-only? (g/constantly true)))
 
-  (input nodes g/Any :array)
   (input child-bones g/Any :array)
   (input child-outlines g/Any :array)
 
-  (output transform Matrix4d :cached produce-transform)
+  (output transform Matrix4d :cached
+          (g/fnk [position rotation scale]
+            (math/->mat4-non-uniform
+              (Vector3d. (double-array position))
+              (math/euler-z->quat rotation)
+              (Vector3d. (double-array scale)))))
   (output bone g/Any (g/fnk [name transform child-bones]
                        {:name name
                         :local-transform transform
@@ -428,7 +431,7 @@
 
 (set! *warn-on-reflection* false)
 
-; Creates the bone hierarcy
+; Creates the bone hierarchy
 (defn- is-root-bone? [bone]
   (= -1 (.-parent bone)))
 
@@ -440,8 +443,7 @@
         scale-x (.-scaleX spine-bone)
         scale-y (.-scaleY spine-bone)
         length (.-length spine-bone)
-        parent-graph-id (g/node-id->graph-id parent-id)
-        bone-tx-data (g/make-nodes parent-graph-id [bone [SpineBone :name name :position [x y protobuf/float-zero] :rotation rotation :scale [scale-x scale-y protobuf/float-one] :length length]]
+        bone-tx-data (g/make-nodes [bone [SpineBone :name name :position [x y protobuf/float-zero] :rotation rotation :scale [scale-x scale-y protobuf/float-one] :length length]]
                        ; Hook this node into the parent's lists
                        (g/connect bone :_node-id parent-id :nodes)
                        (g/connect bone :node-outline parent-id :child-outlines)
@@ -472,11 +474,6 @@
 ;;         (assoc :transform t)
 ;;         (assoc :children (mapv #(update-transforms t %) (:children bone))))))
 
-(g/defnk produce-transform [position rotation scale]
-  (math/->mat4-non-uniform (Vector3d. (double-array position))
-                           (math/euler-z->quat rotation)
-                           (Vector3d. (double-array scale))))
-
 ;;//////////////////////////////////////////////////////////////////////////////////////////////
 
 (defn- resource->bytes [resource]
@@ -484,7 +481,7 @@
     (IOUtils/toByteArray in)))
 
 (defn- handle-read-error [^Throwable error node-id resource]
-  (let [^Throwable error (if (instance? java.lang.reflect.InvocationTargetException error) (.getCause error) error)
+  (let [^Throwable error (if (instance? InvocationTargetException error) (.getCause error) error)
         msg (.getMessage error)
         path (resource/resource->proj-path resource)
         msg-missing-image "Region not found: "]
@@ -496,32 +493,30 @@
       (g/->error node-id :resource :fatal resource (format "Failed reading %s: %s" path msg))
 
       :else
-      (g/->error node-id :resource :fatal resource (format "Couldn't read %s file %s: %s" spine-json-ext path msg)))))
+      (g/->error node-id :resource :fatal resource (format "Couldn't read Spine Data file %s: %s" path msg)))))
 
-; Loads the .spinejson file
+; Loads the Spine JSON or binary data file.
 (defn- load-spine-json
-  ([node-id resource]
-   (load-spine-json nil node-id resource))
-  ([project node-id resource]
-   (try
-     (let [content (resource->bytes resource)
-           path (resource/resource->proj-path resource)
-           spine-data-handle (plugin-load-file-from-buffer content path) ; it throws if it fails to load
-           animations (sort (vec (plugin-get-animations spine-data-handle)))
-           bones (plugin-get-bones spine-data-handle)
-           skins (sort (vec (plugin-get-skins spine-data-handle)))
+  [_load-opts {:keys [node-id resource]}]
+  (try
+    (let [content (resource->bytes resource)
+          path (resource/resource->proj-path resource)
+          spine-data-handle (plugin-load-file-from-buffer content path) ; it throws if it fails to load
+          animations (sort (vec (plugin-get-animations spine-data-handle)))
+          bones (plugin-get-bones spine-data-handle)
+          skins (sort (vec (plugin-get-skins spine-data-handle)))
 
-           tx-data (concat
-                     (g/set-property node-id :content content)
-                     (g/set-property node-id :animations animations)
-                     (g/set-property node-id :skins skins)
-                     (g/set-property node-id :bones bones))
+          tx-data (concat
+                    (g/set-property node-id :content content)
+                    (g/set-property node-id :animations animations)
+                    (g/set-property node-id :skins skins)
+                    (g/set-property node-id :bones bones))
 
-           all-tx-data (concat tx-data (create-bones node-id bones))]
-       all-tx-data)
-     (catch Exception error
-       (let [error-value (handle-read-error error node-id resource)]
-         (throw (ex-info (:message error-value) error-value error)))))))
+          all-tx-data (concat tx-data (create-bones node-id bones))]
+      all-tx-data)
+    (catch Exception error
+      (let [error-value (handle-read-error error node-id resource)]
+        (throw (ex-info (:message error-value) error-value error))))))
 
 (defn- build-spine-json [resource dep-resources user-data]
   {:resource resource :content (resource->bytes (:resource resource))})
@@ -551,13 +546,15 @@
 ;;//////////////////////////////////////////////////////////////////////////////////////////////
 
 (defn make-spine-data-handle
-  [_node-id spine-json-resource spine-json-content atlas-resource texture-set-pb default-animation skin]
+  [_node-id spine-data-resource spine-data-content texture-set-pb spine-scene-pb default-animation skin]
   ; The paths are used for error reporting if any loading goes wrong
   (try
     (when texture-set-pb
-      (let [spine-json-path (resource/resource->proj-path spine-json-resource)
-            atlas-path (resource/resource->proj-path atlas-resource)
-            spine-data-handle (plugin-load-file-from-buffer spine-json-content spine-json-path texture-set-pb atlas-path) ; it throws if it fails to load
+      (let [spine-data-handle (plugin-load-file-from-buffer
+                                spine-data-content
+                                (:spine-json spine-scene-pb)
+                                texture-set-pb
+                                (:atlas spine-scene-pb)) ; it throws if it fails to load
             _ (when-not (str/blank? default-animation)
                 (plugin-set-animation spine-data-handle default-animation))
             _ (when-not (str/blank? skin)
@@ -565,18 +562,25 @@
             _ (plugin-update-vertices spine-data-handle 0.0 geom/Identity4d identity-color false)]
         spine-data-handle))
     (catch Exception error
-      (handle-read-error error _node-id spine-json-resource))))
+      (handle-read-error error _node-id spine-data-resource))))
 
-(g/defnk load-spine-data-handle [_node-id spine-json-resource spine-json-content atlas-resource texture-set-pb default-animation skin]
-  (make-spine-data-handle _node-id spine-json-resource spine-json-content atlas-resource texture-set-pb default-animation skin))
+(g/defnk load-spine-data-handle [_node-id spine-json-resource spine-json-content texture-set-pb spine-scene-pb default-animation skin]
+  (make-spine-data-handle
+    _node-id
+    spine-json-resource
+    spine-json-content
+    texture-set-pb
+    spine-scene-pb
+    default-animation
+    skin))
 
-(defn- sanitize-spine-scene [spine-scene-desc]
+(defn- sanitize-spine-scene [_read-opts _owner-resource spine-scene-desc]
   {:pre [(map? spine-scene-desc)]} ; Spine$SpineSceneDesc in map format.
   (dissoc spine-scene-desc :sample-rate)) ; Deprecated field.
 
-(defn- load-spine-scene [project self resource spine-scene-desc]
+(defn- load-spine-scene [{:keys [project resolve-resource-fn]} {:keys [owner-resource] self :node-id spine-scene-desc :source-value}]
   {:pre [(map? spine-scene-desc)]} ; Spine$SpineSceneDesc in map format.
-  (let [resolve-resource #(workspace/resolve-resource resource %)
+  (let [resolve-resource #(resolve-resource-fn owner-resource %)
         default-material-resource (resolve-resource spine-material-path)]
     (concat
       (g/connect project :default-tex-params self :default-tex-params)
@@ -608,25 +612,23 @@
   {:spine-json (resource/resource->proj-path spine-json-resource)
    :atlas (resource/resource->proj-path atlas-resource)})
 
-
 (g/defnk produce-spine-scene-own-build-errors [_node-id atlas spine-json texture-set-pb spine-json-content]
   (g/package-errors _node-id
-                    (validate-scene-atlas _node-id atlas)
-                    (validate-scene-spine-json _node-id spine-json)
-                    (when (and texture-set-pb spine-json-content)
-                      (try
-                        (plugin-load-file-from-buffer
-                          spine-json-content (resource/resource->proj-path spine-json)
-                          texture-set-pb (resource/resource->proj-path atlas))
-                        nil
-                        (catch Exception error
-                          (handle-read-error error _node-id spine-json))))))
+    (validate-scene-atlas _node-id atlas)
+    (validate-scene-spine-data _node-id spine-json)
+    (when (and texture-set-pb spine-json-content)
+      (try
+        (plugin-load-file-from-buffer
+          spine-json-content (resource/resource->proj-path spine-json)
+          texture-set-pb (resource/resource->proj-path atlas))
+        nil
+        (catch Exception error
+          (handle-read-error error _node-id spine-json))))))
 
 (defn- build-spine-scene [resource dep-resources user-data]
   (let [pb (:proto-msg user-data)
         pb (reduce #(assoc %1 (first %2) (second %2)) pb (map (fn [[label res]] [label (resource/proj-path (get dep-resources res))]) (:dep-resources user-data)))]
     {:resource resource :content (protobuf/map->bytes spine-plugin-spinescene-cls pb)}))
-
 
 (g/defnk produce-spine-scene-build-targets
   [_node-id own-build-errors resource spine-json-resource atlas-resource spine-scene-pb dep-build-targets]
@@ -658,9 +660,10 @@
                                             [:bones :bones]
                                             [:node-outline :source-outline]
                                             [:build-targets :dep-build-targets])))
-            (dynamic edit-type (g/constantly {:type resource/Resource :ext spine-json-ext}))
+            (dynamic label (g/constantly "Spine Data"))
+            (dynamic edit-type (g/constantly {:type resource/Resource :ext spine-data-exts}))
             (dynamic error (g/fnk [_node-id spine-json]
-                             (validate-scene-spine-json _node-id spine-json))))
+                             (validate-scene-spine-data _node-id spine-json))))
 
   (property atlas resource/Resource
             (value (gu/passthrough atlas-resource))
@@ -771,10 +774,10 @@
 
 (g/defnk produce-model-own-build-errors [_node-id default-animation material animations spine-scene skins skin]
   (g/package-errors _node-id
-                    (validate-model-material _node-id material)
-                    (validate-model-spine-scene _node-id spine-scene)
-                    (validate-model-skin _node-id spine-scene skins skin)
-                    (validate-model-default-animation _node-id spine-scene animations default-animation)))
+    (validate-model-material _node-id material)
+    (validate-model-spine-scene _node-id spine-scene)
+    (validate-model-skin _node-id spine-scene skins skin)
+    (validate-model-default-animation _node-id spine-scene animations default-animation)))
 
 (defn- build-spine-model [resource dep-resources user-data]
   (let [pb (:proto-msg user-data)
@@ -795,9 +798,9 @@
                       :dep-resources dep-resources}
           :deps dep-build-targets})])))
 
-(defn load-spine-model [project self resource spine-model-desc]
+(defn load-spine-model [{:keys [project resolve-resource-fn]} {:keys [owner-resource] self :node-id spine-model-desc :source-value}]
   {:pre [(map? spine-model-desc)]} ; Spine$SpineModelDesc in map format.
-  (let [resolve-resource #(workspace/resolve-resource resource %)]
+  (let [resolve-resource #(resolve-resource-fn owner-resource %)]
     (concat
       (g/connect project :default-tex-params self :default-tex-params)
       (gu/set-properties-from-pb-map self spine-plugin-spinemodel-cls spine-model-desc
@@ -834,10 +837,10 @@
                    (project/resource-setter evaluation-context self old-value new-value
                                             [:resource :spine-scene-resource]
                                             [:spine-json-resource :spine-json-resource]
-                                            [:atlas-resource :atlas-resource]
                                             [:main-scene :spine-main-scene]
                                             [:texture-set-pb :texture-set-pb]
                                             [:spine-json-content :spine-json-content]
+                                            [:spine-scene-pb :spine-scene-pb]
                                             [:animations :animations]
                                             [:skins :skins]
                                             [:bones :bones]
@@ -877,7 +880,6 @@
                                               :precision 0.01})))
 
   (input spine-json-resource resource/Resource)
-  (input atlas-resource resource/Resource)
 
   (input dep-build-targets g/Any :array)
   (input spine-scene-resource resource/Resource)
@@ -891,6 +893,7 @@
   (input bones g/Any)
   (input texture-set-pb g/Any)
   (input spine-json-content g/Any)
+  (input spine-scene-pb g/Any)
 
   (output spine-data-handle g/Any :cached load-spine-data-handle) ; The c++ pointer
   (output aabb AABB :cached (g/fnk [spine-data-handle] (if (not (nil? spine-data-handle))
@@ -932,15 +935,14 @@
                                                               :icon spine-model-icon
                                                               :outline-error? (g/error-fatal? own-build-errors)}
 
-                                                             (resource/resource? spine-scene)
-                                                             (assoc :link spine-scene :outline-reference? false))))
+                                                       (resource/resource? spine-scene)
+                                                       (assoc :link spine-scene :outline-reference? false))))
   (output model-pb g/Any produce-model-pb)
   (output save-value g/Any (gu/passthrough model-pb))
   (output own-build-errors g/Any produce-model-own-build-errors)
   (output build-targets g/Any :cached produce-model-build-targets))
 
 ;;//////////////////////////////////////////////////////////////////////////////////////////////
-
 
 (defn register-resource-types [workspace]
   (concat
@@ -950,6 +952,7 @@
       :node-type SpineSceneNode
       :ddf-type spine-plugin-spinescene-cls
       :sanitize-fn sanitize-spine-scene
+      :editor-dependencies [spine-material-path]
       :load-fn load-spine-scene
       :icon spine-scene-icon
       :category (localization/message "resource.category.resources")
@@ -973,6 +976,13 @@
       :ext spine-json-ext
       :node-type SpineSceneJson
       :textual? true
+      :load-fn load-spine-json
+      :icon spine-json-icon
+      :view-types [:default])
+    (workspace/register-resource-type workspace
+      :ext spine-skel-ext
+      :node-type SpineSceneJson
+      :textual? false
       :load-fn load-spine-json
       :icon spine-json-icon
       :view-types [:default])))

@@ -115,9 +115,9 @@ Json::Json(const char *value)
 #endif
 	  _child(NULL), _type(0), _size(0), _valueString(NULL), _valueInt(0), _valueFloat(0), _name(NULL) {
 	if (value) {
-		value = parseValue(this, skip(value));
-
-		assert(value);
+		// Defold reports malformed assets as load errors in both debug and release builds.
+		value = skip(parseValue(this, skip(value)));
+		if (!value || *value) _type = JSON_NULL;
 	}
 }
 

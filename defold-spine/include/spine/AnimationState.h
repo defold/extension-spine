@@ -124,6 +124,12 @@ namespace spine {
 
 		void setAdditive(bool inValue);
 
+		// Defold can choose the blend source when a track's timeline modes are computed.
+		typedef MixFrom (*MixFromOverride)(Timeline &timeline, MixFrom from);
+		void setMixFromOverride(MixFromOverride fn) { _mixFromOverride = fn; }
+		MixFromOverride getMixFromOverride() { return _mixFromOverride; }
+		MixFrom getTimelineMixFrom(size_t index);
+
 		bool getReverse();
 
 		void setReverse(bool inValue);
@@ -336,12 +342,13 @@ namespace spine {
 		TrackEntry *_mixingTo;
 		int _trackIndex;
 
-		bool _loop, _additive, _reverse, _shortestRotation, _keepHold;
+		bool _loop, _additive, _reverse, _shortestRotation, _mixedOut;
 		float _eventThreshold, _mixAttachmentThreshold, _alphaAttachmentThreshold, _mixDrawOrderThreshold;
 		float _animationStart, _animationEnd, _animationLast, _nextAnimationLast;
 		float _delay, _trackTime, _trackLast, _nextTrackLast, _trackEnd, _timeScale;
 		float _alpha, _mixTime, _mixDuration, _totalAlpha;
 		Interpolation *_mixInterpolation;
+		MixFromOverride _mixFromOverride;
 		Array<int> _timelineMode;
 		Array<TrackEntry *> _timelineHoldMix;
 		Array<float> _timelinesRotation;

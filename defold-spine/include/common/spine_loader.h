@@ -1,6 +1,7 @@
 #ifndef DM_SPINE_ATTACHMENT_LOADER_H
 #define DM_SPINE_ATTACHMENT_LOADER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <dmsdk/dlib/hashtable.h>
@@ -94,9 +95,9 @@ namespace dmSpine
 
     void Dispose(DefoldAtlasAttachmentLoader* loader);
 
-    spine::SkeletonData* ReadSkeletonJsonData(spine::AttachmentLoader* loader,
-                                               const char* path,
-                                               void* json_data);
+    // The engine adds a NUL after the resource bytes. The editor supplies an unpadded buffer.
+    spine::SkeletonData* ReadSkeletonData(DefoldAtlasAttachmentLoader* loader, const char* path,
+                                          const void* data, size_t size, bool null_terminated);
 
 } // namespace dmSpine
 

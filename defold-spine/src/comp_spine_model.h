@@ -1,4 +1,4 @@
-// Copyright 2020 The Defold Foundation
+// Copyright 2020-2026 The Defold Foundation
 // Licensed under the Defold License version 1.0 (the "License"); you may not use
 // this file except in compliance with the License.
 //
@@ -27,6 +27,7 @@
 #include <gamesys/gamesys_ddf.h>
 
 #include "res_spine_model.h"
+#include <spine/Property.h>
 
 namespace spine
 {
@@ -63,6 +64,13 @@ namespace dmSpine
         dmVMath::Point3                         m_Position;
     };
 
+    // A pose value written by a script function, kept so that additive animations always add to the same value
+    struct ScriptValue
+    {
+        spine::PropertyId m_PropertyId;
+        float             m_Value[3]; // RGB or a single alpha / translation channel
+    };
+
     struct SpineModelComponent
     {
         dmGameObject::HInstance                 m_Instance;
@@ -73,23 +81,30 @@ namespace dmSpine
         spine::Skeleton*                        m_SkeletonInstance;
         spine::AnimationState*                  m_AnimationStateInstance;
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
+        dmArray<dmScript::LuaCallbackInfo*>     m_DeferredCallbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
         /// Node instances corresponding to the bones
         dmArray<dmGameObject::HInstance>        m_BoneInstances;
+        dmArray<dmhash_t>                       m_BoneInstanceIds;
         dmArray<spine::Bone*>                   m_Bones;                        // We shouldn't really have to have a duplicate array of these
         dmHashTable64<uint32_t>                 m_BoneNameToNodeInstanceIndex;  // should really be in the spine_scene
 
         dmArray<dmSpine::IKTarget>              m_IKTargets;
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
+        dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
+        uint32_t                                m_CallbackInvocationDepth;
+        uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
         uint16_t                                m_ComponentIndex;
         uint8_t                                 m_Enabled : 1;
         uint8_t                                 m_DoRender : 1;
         uint8_t                                 m_AddedToUpdate : 1;
         uint8_t                                 m_ReHash : 1;
         uint8_t                                 m_RebuildBonesPending : 1;
+        uint8_t                                 m_UsesAdditive : 1;         // Has ever played an additive animation
+        uint8_t                                 m_CheckScriptValues : 1;    // The script values haven't been checked since the animations were applied
     };
 
     // For scripting

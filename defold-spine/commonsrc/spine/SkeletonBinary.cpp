@@ -524,7 +524,7 @@ SkeletonData *SkeletonBinary::readSkeletonData(const unsigned char *binary, cons
 			Animation *animation = readAnimation(input, String(input.readString(), true), *skeletonData, nonessential);
 			if (!animation) {
 				delete skeletonData;
-				setError("Error reading animation: ", input.readString());
+				// readAnimation already set the diagnostic. No more data is required.
 				return NULL;
 			}
 			animations[i] = animation;

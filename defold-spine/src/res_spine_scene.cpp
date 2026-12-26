@@ -1,5 +1,5 @@
 #include "res_spine_scene.h"
-#include "res_spine_json.h"
+#include "res_spine_data.h"
 #include "spine_ddf.h" // generated from the spine_ddf.proto
 
 #include <string.h>
@@ -10,7 +10,6 @@
 #include <dmsdk/dlib/math.h>
 #include <dmsdk/resource/resource.h>
 
-#include <spine/SkeletonJson.h>
 #include <spine/Animation.h>
 #include <spine/AnimationStateData.h>
 #include <spine/ConstraintData.h>
@@ -18,8 +17,6 @@
 #include <spine/Skin.h>
 #include <spine/SlotData.h>
 #include <dmsdk/gamesys/resources/res_textureset.h>
-
-// Also see the guide http://esotericsoftware.com/spine-c#Loading-skeleton-data
 
 #if 0
 #define DEBUGLOG(...) dmLogWarning("DEBUG: " __VA_ARGS__)
@@ -91,7 +88,7 @@ namespace dmSpine
         data->m_AttachmentHashToName.Put(name_hash, name_copy);
     }
 
-    static dmResource::Result AcquireResources(dmResource::HFactory factory, SpineSceneData* data, const char* filename)
+    static dmResource::Result AcquireResources(dmResource::HFactory factory, SpineSceneData* data)
     {
         data->m_Factory = factory;
         dmResource::Result result = dmResource::Get(factory, data->m_Ddf->m_Atlas, (void**) &data->m_TextureSet); // .atlas -> .texturesetc
@@ -100,8 +97,8 @@ namespace dmSpine
             return result;
         }
 
-        SpineJsonResource* spine_json_resource = 0;
-        result = dmResource::Get(factory, data->m_Ddf->m_SpineJson, (void**) &spine_json_resource);
+        SpineDataResource* spine_data_resource = 0;
+        result = dmResource::Get(factory, data->m_Ddf->m_SpineJson, (void**) &spine_data_resource);
         if (result != dmResource::RESULT_OK)
         {
             return result;
@@ -112,8 +109,9 @@ namespace dmSpine
         data->m_AttachmentLoader = dmSpine::CreateAttachmentLoader(data->m_TextureSet->m_TextureSet, data->m_Regions);
 
         // Create the spine resource
-        data->m_Skeleton = dmSpine::ReadSkeletonJsonData(data->m_AttachmentLoader, filename, spine_json_resource->m_Json);
-        dmResource::Release(factory, spine_json_resource);
+        data->m_Skeleton = dmSpine::ReadSkeletonData(data->m_AttachmentLoader, data->m_Ddf->m_SpineJson,
+                                                      spine_data_resource->m_Data, spine_data_resource->m_Length, true);
+        dmResource::Release(factory, spine_data_resource);
         if (!data->m_Skeleton)
         {
             return dmResource::RESULT_INVALID_DATA;
@@ -284,7 +282,7 @@ namespace dmSpine
         SpineSceneResource* scene_resource = new SpineSceneResource();
         SpineSceneData* data = new SpineSceneData();
         data->m_Ddf = (dmGameSystemDDF::SpineSceneDesc*) params->m_PreloadData;
-        dmResource::Result r = AcquireResources(params->m_Factory, data, params->m_Filename);
+        dmResource::Result r = AcquireResources(params->m_Factory, data);
         if (r == dmResource::RESULT_OK)
         {
             scene_resource->m_Data = data;
@@ -321,7 +319,7 @@ namespace dmSpine
             data->m_Generation = 1;
         data->m_Ddf = ddf;
 
-        dmResource::Result result = AcquireResources(params->m_Factory, data, params->m_Filename);
+        dmResource::Result result = AcquireResources(params->m_Factory, data);
         if (result != dmResource::RESULT_OK)
         {
             // Recreate is transactional: keep the published generation intact.

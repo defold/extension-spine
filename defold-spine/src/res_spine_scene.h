@@ -35,7 +35,7 @@ namespace dmSpine
         dmGameSystemDDF::SpineSceneDesc*    m_Ddf;
         dmGameSystem::TextureSetResource*   m_TextureSet;   // The atlas
         spine::AtlasRegion*                 m_Regions;      // Maps 1:1 with the atlas animations array
-        spine::SkeletonData*                m_Skeleton;     // the .spinejson file
+        spine::SkeletonData*                m_Skeleton;     // the .spinejson or .skel file
         spine::AnimationStateData*          m_AnimationStateData;
         DefoldAtlasAttachmentLoader*        m_AttachmentLoader;
         dmHashTable64<uint32_t>             m_AnimationNameToIndex;

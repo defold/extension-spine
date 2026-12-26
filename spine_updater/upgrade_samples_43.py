@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the repository's Spine 4.3 sample JSON assets.
+"""Rebuild the repository's Spine 4.3 sample assets.
 
 This script intentionally does not relax the runtime's skeleton-version check.
 Official samples are copied from the upstream spine-runtimes 4.3 checkout, the
@@ -24,12 +24,13 @@ from typing import Any
 
 UPSTREAM_REPOSITORY = "https://github.com/EsotericSoftware/spine-runtimes"
 UPSTREAM_BRANCH = "4.3"
-UPSTREAM_COMMIT = "dc4a91bdb06ad83f90ecdf794f4fe47dd04812e5"
+UPSTREAM_COMMIT = "a58210a5f2e4230ddf3a4286b3161d23ba773af0"
 
 OFFICIAL_SAMPLES = {
     "assets/coins/coin-pro.spinejson": "coin/export/coin-pro.json",
     "assets/owl/owl.spinejson": "owl/export/owl-pro.json",
     "assets/spineboy/spineboy.spinejson": "spineboy/export/spineboy-pro.json",
+    "assets/tank-pro/tank-pro.spinejson": "tank/export/tank-pro.json",
     "assets/trophy_wingame_spine/celestial-circus-pro.spinejson": (
         "celestial-circus/export/celestial-circus-pro.json"
     ),
@@ -49,6 +50,7 @@ VERSION_ONLY_SAMPLES = (
 )
 
 SPINEBOY_SOURCE = "spineboy/export/spineboy-pro.json"
+ADDITIVE_SAMPLE = "examples/additive_drift_test/additive_drift_test.spinejson"
 
 
 ALL_TRANSFORM_PROPERTIES = {
@@ -354,6 +356,21 @@ def upgrade_version_only(path: Path) -> None:
     path.write_bytes(after)
 
 
+def upgrade_additive_sample(path: Path) -> None:
+    data = load_json(path)
+    legacy = "ik" in data
+    if legacy:
+        # Only the setup constraints moved. Animation timelines still use "ik".
+        data["skeleton"]["spine"] = "4.3"
+        data["ik"] = [{"type": "ik", **constraint} for constraint in data["ik"]]
+        data = {"constraints" if k == "ik" else k: v for k, v in data.items()}
+    if not any(c["type"] == "ik" and c["name"] == "ik" for c in data.get("constraints", [])):
+        raise ValueError(f"{path}: missing IK constraint for additive regression tests")
+    validate_common(path, data)
+    if legacy:
+        path.write_text(json.dumps(data, indent=1) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -387,6 +404,9 @@ def main() -> None:
         shutil.copyfile(source_path, destination_path)
 
     spineboy_path = examples_root / SPINEBOY_SOURCE
+    shutil.copyfile(
+        spineboy_path.with_suffix(".skel"), project_root / "assets/spineboy/spineboy-pro.skel"
+    )
     spineboy_text = spineboy_path.read_text(encoding="utf-8")
     spineboy_data = upstream_data.get(SPINEBOY_SOURCE, load_json(spineboy_path))
     for destination in CUSTOM_SPINEBOY_SAMPLES:
@@ -422,9 +442,9 @@ def main() -> None:
     for destination in VERSION_ONLY_SAMPLES:
         upgrade_version_only(project_root / destination)
 
-    expected = set(OFFICIAL_SAMPLES) | set(CUSTOM_SPINEBOY_SAMPLES) | set(
-        VERSION_ONLY_SAMPLES
-    )
+    upgrade_additive_sample(project_root / ADDITIVE_SAMPLE)
+    expected = set(OFFICIAL_SAMPLES) | set(CUSTOM_SPINEBOY_SAMPLES) | set(VERSION_ONLY_SAMPLES)
+    expected.add(ADDITIVE_SAMPLE)
     source_roots = ("assets", "custom_res", "examples", "main")
     actual = {
         str(path.relative_to(project_root))

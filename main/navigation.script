@@ -11,10 +11,14 @@ local examples = {
 	{ name = "Physics", proxy_id = "physics_proxy", description = "Demonstrates physics integration" },
 	{ name = "GUI Spine Demo", proxy_id = "gui_spine_demo_proxy", description = "Shows GUI-based spine rendering" },
 	{ name = "MixBlend 'Add' Demo", proxy_id = "owl_mix_blend_add_proxy", description = "Demonstrates additive mix blend" },
+	{ name = "Tank Black Tint", proxy_id = "tank_black_tint_proxy", description = "Displays the tank-pro shoot animation with black tint" },
 	{ name = "Swap Spine Scenes", proxy_id = "swap_spinescene_proxy", description = "Two models swap their spine_scene after 1 second" },
+	{ name = "Bone Scene Swap Test", proxy_id = "bone_scene_swap_test_proxy", description = "Regression checks for scene swaps and bone ownership in factory-created game objects" },
+	{ name = "Additive Drift Test", proxy_id = "additive_drift_test_proxy", description = "Regression checks for additive animations drifting or losing the IK positions and tints set from script" },
 	{ name = "Instances", proxy_id = "instances", description = "Two models drawn using components and GUIs" },
 	{ name = "Bones", proxy_id = "bones", description = "Objects with bones and without bones switches" },
-	{ name = "Performance Test", proxy_id = "performance_test_proxy", description = "Spawns a 20x10 grid of Spineboy instances and reports FPS" }
+	{ name = "Performance Test", proxy_id = "performance_test_proxy", description = "Spawns a 60x30 grid of Spineboy instances and reports FPS" },
+	{ name = "Draw Passes", proxy_id = "draw_passes_proxy", description = "Benchmarks 1000 Spineboys drawn by one, repeated or disjoint render.draw() calls" }
 }
 
 local automation = rawget(_G, "automation_bridge")
@@ -23,8 +27,8 @@ local AUTOMATION_LOAD_COMMAND = "extension_spine.load_example"
 local AUTOMATION_EXERCISE_COMMAND = "extension_spine.exercise_current"
 
 local automation_exercise_receivers = {
-	[8] = "gui_mix_skins:/go_gui#main",
-	[13] = "swap_spinescene:/root#controller",
+	gui_mix_skins_proxy = "gui_mix_skins:/go_gui#main",
+	swap_spinescene_proxy = "swap_spinescene:/root#controller",
 }
 
 local current_example = 1
@@ -92,7 +96,7 @@ local function register_automation_commands()
 	end)
 
 	automation.command(AUTOMATION_EXERCISE_COMMAND, function()
-		local receiver = automation_exercise_receivers[current_example]
+		local receiver = automation_exercise_receivers[examples[current_example].proxy_id]
 		if not receiver then
 			error("the current example has no automation-only exercise")
 		end
@@ -126,6 +130,13 @@ function init(self)
 	end)
 end
 
+local function unload_example(proxy_id)
+	msg.post(proxy_id, "release_input_focus")
+	msg.post(proxy_id, "disable")
+	msg.post(proxy_id, "final")
+	msg.post(proxy_id, "unload")
+end
+
 function final(self)
 	if all_loaded then
 		-- Unload all examples
@@ -137,10 +148,7 @@ function final(self)
 			end
 		end
 	elseif current_proxy_id then
-		-- Proper unloading sequence according to Defold docs
-		msg.post(current_proxy_id, "disable")
-		msg.post(current_proxy_id, "final")
-		msg.post(current_proxy_id, "unload")
+		unload_example(current_proxy_id)
 	end
 end
 
@@ -316,10 +324,7 @@ function load_example(proxy_id)
 	
 	-- Unload current example if any
 	if current_proxy_id then
-		-- Proper unloading sequence according to Defold docs
-		msg.post(current_proxy_id, "disable")
-		msg.post(current_proxy_id, "final")
-		msg.post(current_proxy_id, "unload")
+		unload_example(current_proxy_id)
 	end
 	
 	current_proxy_id = proxy_id
@@ -332,10 +337,7 @@ end
 
 function load_main_menu()
 	if current_proxy_id then
-		-- Proper unloading sequence according to Defold docs
-		msg.post(current_proxy_id, "disable")
-		msg.post(current_proxy_id, "final")
-		msg.post(current_proxy_id, "unload")
+		unload_example(current_proxy_id)
 		current_proxy_id = nil
 	end
 	publish_automation_state("selected")
@@ -344,9 +346,7 @@ end
 function load_all_examples()
 	-- Unload current single example if any
 	if current_proxy_id then
-		msg.post(current_proxy_id, "disable")
-		msg.post(current_proxy_id, "final")
-		msg.post(current_proxy_id, "unload")
+		unload_example(current_proxy_id)
 		current_proxy_id = nil
 	end
 	

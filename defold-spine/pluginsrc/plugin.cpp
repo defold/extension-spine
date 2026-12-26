@@ -15,6 +15,7 @@
 
 #include <stdio.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -110,13 +111,14 @@ typedef SpineFile* HSpineFile;
 
 static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform, const dmVMath::Vector4& color_tint, bool use_index_buffer);
 static void UpdateVertices(SpineFile* file, float dt, const dmVMath::Matrix4& transform, const dmVMath::Vector4& color_tint, bool use_index_buffer);
+static void SPINE_SetLastError(const char* format, ...);
 
 // Need to free() the buffer
 static uint8_t* ReadFile(const char* path, size_t* file_size) {
     FILE* f = fopen(path, "rb");
     if (!f)
     {
-        dmLogError("Failed to read file '%s'", path);
+        SPINE_SetLastError("Failed to read file '%s'", path);
         return 0;
     }
     fseek(f, 0, SEEK_END);
@@ -126,6 +128,7 @@ static uint8_t* ReadFile(const char* path, size_t* file_size) {
     uint8_t* buffer = (uint8_t*)malloc(_file_size);
     if (fread(buffer, 1, _file_size, f) != (size_t) _file_size)
     {
+        SPINE_SetLastError("Failed to read file '%s'", path);
         fclose(f);
         free(buffer);
         return 0;
@@ -233,9 +236,13 @@ extern "C" DM_DLLEXPORT const char* SPINE_GetLastError()
     return g_LastSpineError;
 }
 
-static void SPINE_SetLastError(const char* str)
+static void SPINE_SetLastError(const char* format, ...)
 {
-    dmSnPrintf(g_LastSpineError, sizeof(g_LastSpineError), "%s", str);
+    va_list args;
+    va_start(args, format);
+    vsnprintf(g_LastSpineError, sizeof(g_LastSpineError), format, args);
+    va_end(args);
+    g_LastSpineError[sizeof(g_LastSpineError) - 1] = '\0';
     dmLogError("%s", g_LastSpineError);
 }
 
@@ -245,7 +252,7 @@ static dmGameSystemDDF::TextureSet* LoadAtlasFromBuffer(void* buffer, size_t buf
     dmDDF::Result e  = dmDDF::LoadMessage(buffer, (uint32_t)buffer_size, &texture_set_ddf);
     if ( e != dmDDF::RESULT_OK )
     {
-        dmLogError("Failed to load atlas from '%s' (result: %d). Has the dmGameSystemDDF::TextureSet file format changed?", path, (int)e);
+        SPINE_SetLastError("Failed to load atlas from '%s' (result: %d). Has the dmGameSystemDDF::TextureSet file format changed?", path, (int)e);
         return 0;
     }
     return texture_set_ddf;
@@ -256,11 +263,12 @@ static void DestroyAtlas(dmGameSystemDDF::TextureSet* texture_set_ddf)
     dmDDF::FreeMessage(texture_set_ddf);
 }
 
-extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size, const char* path, void* atlas_buffer, size_t atlas_size, const char* atlas_path)
+extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* spine_data, size_t spine_data_size, const char* path, void* atlas_buffer, size_t atlas_size, const char* atlas_path)
 {
-    if (!json)
+    g_LastSpineError[0] = '\0';
+    if (!spine_data || !path)
     {
-        SPINE_SetLastError("Spine JSON buffer is null");
+        SPINE_SetLastError("Spine data or path is null");
         return 0;
     }
 
@@ -273,7 +281,6 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size,
         texture_set_ddf = LoadAtlasFromBuffer(atlas_buffer, atlas_size, atlas_path);
         if (!texture_set_ddf)
         {
-            dmLogError("Couldn't load atlas '%s' for spine scene '%s'", atlas_path, path);
             return 0;
         }
     }
@@ -292,28 +299,15 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size,
         file->m_AttachmentLoader = dmSpine::CreateAttachmentLoader();
     }
 
-    // The Java/editor bridge supplies a sized byte buffer, which is not guaranteed
-    // to have the NUL terminator expected by SkeletonJson::readSkeletonData().
-    char* json_text = (char*)malloc(json_size + 1);
-    if (!json_text)
-    {
-        SPINE_SetLastError("Failed to allocate Spine JSON buffer");
-        SPINE_Destroy(file);
-        return 0;
-    }
-    memcpy(json_text, json, json_size);
-    json_text[json_size] = '\0';
-
-    // Create the spine resource.
-    file->m_SkeletonData = dmSpine::ReadSkeletonJsonData(file->m_AttachmentLoader, path, json_text);
-    free(json_text);
+    file->m_SkeletonData = dmSpine::ReadSkeletonData(file->m_AttachmentLoader, path, spine_data, spine_data_size, false);
     if (!file->m_SkeletonData)
     {
         const char* loader_error = file->m_AttachmentLoader->GetError();
         if (loader_error && loader_error[0])
-            SPINE_SetLastError(loader_error);
+            SPINE_SetLastError("%s", loader_error);
+        else
+            SPINE_SetLastError("Failed to load Spine skeleton file '%s'", path);
 
-        dmLogError("Failed to load Spine skeleton from json file %s", path);
         SPINE_Destroy(file);
         return 0;
     }
@@ -323,7 +317,7 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size,
     file->m_SkeletonInstance = new spine::Skeleton(*file->m_SkeletonData);
     if (!file->m_SkeletonInstance)
     {
-        dmLogError("Failed to create skeleton instance");
+        SPINE_SetLastError("Failed to create skeleton instance for '%s'", path);
         SPINE_Destroy(file);
         return 0;
     }
@@ -332,7 +326,7 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size,
     file->m_AnimationStateInstance = new spine::AnimationState(*file->m_AnimationStateData);
     if (!file->m_AnimationStateInstance)
     {
-        dmLogError("Failed to create animation state instance");
+        SPINE_SetLastError("Failed to create animation state instance for '%s'", path);
         SPINE_Destroy(file);
         return 0;
     }
@@ -370,10 +364,10 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* json, size_t json_size,
 
 
 extern "C" DM_DLLEXPORT void* SPINE_LoadFromPath(const char* path, const char* atlas_path) {
+    g_LastSpineError[0] = '\0';
     size_t buffer_size = 0;
     uint8_t* buffer = ReadFile(path, &buffer_size);
     if (!buffer) {
-        dmLogError("%s: Failed to read spine file into buffer", __FUNCTION__);
         return 0;
     }
 
@@ -383,7 +377,6 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromPath(const char* path, const char* a
     {
         atlas_buffer = ReadFile(atlas_path, &atlas_buffer_size);
         if (!atlas_buffer) {
-            dmLogError("%s: Failed to read atlas file %s", __FUNCTION__, atlas_path);
             free(buffer);
             return 0;
         }
@@ -734,6 +727,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 
@@ -742,6 +736,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 
@@ -750,6 +745,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 
@@ -759,6 +755,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 
@@ -767,6 +764,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 
@@ -775,6 +773,7 @@ static void CreateAABB(SpineFile* file)
     v->z = 0;
     v->u = v->v = 0;
     v->r = v->g = v->b = v->a = 1;
+    v->dark_r = v->dark_g = v->dark_b = 0;
     v->page_index = 0;
     ++v;
 }

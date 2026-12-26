@@ -24,4 +24,5 @@ jobs:
     name: Build (${{ matrix.variant }})
     uses: defold/github-actions-common/.github/workflows/bob.yml@master
     with:
-      additonal_build_options: --archive --variant=${{ matrix.variant }}
+      additonal_build_options: --variant=${{ matrix.variant }}
+      additonal_bundle_options: --variant=${{ matrix.variant }}
