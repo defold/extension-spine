@@ -1365,6 +1365,10 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track, int first
 			TimelineMix &channel = channels[c];
 			MixFrom base = from(track, timeline, c);
 			channel.mode = entry->_mixFromOverride ? entry->_mixFromOverride(*timeline, base) : base;
+			// The outgoing entry already fades toward setup. An additive
+			// offset must leave that pose alone until its first key.
+			if (channel.mode == MixFrom_First && entry->_additive && timeline->getAdditive())
+				channel.mode = MixFrom_Current;
 			if (firstWeight >= 0 && ids.size() && !timeline->getInstant()) {
 				// Match the timeline records, including split channels.
 				int index = c ? (int) _mixWeights.size() : entry->_mixOffset + (int) i;

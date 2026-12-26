@@ -16,8 +16,10 @@ Preserve these local changes when updating the runtime.
 - `Animation` and `AnimationState` index timelines by property and expose
   per-channel blend sources. When an earlier track keys only part of a
   bone or color timeline, the remaining channels blend from setup each frame.
-  Before the first key, channels owned by an earlier entry on the same track
-  fade toward setup while lower tracks keep their current values.
+  Before the first key, replacement channels owned by an earlier entry on
+  the same track fade toward setup while lower tracks keep their current
+  values. Additive offsets leave the outgoing fade untouched until their
+  first key, including when there is no lower track.
   Crossfades hold only the properties that the next animation replaces.
   A delayed key that leaves the lower track untouched holds nothing until
   playback reaches that key. Interrupted fades account for the weight each

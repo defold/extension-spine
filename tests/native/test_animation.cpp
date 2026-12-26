@@ -278,9 +278,40 @@ static int TestInterruptedFade(bool combined, float firstKey, float secondKey, f
     return 0;
 }
 
-// An additive constraint key interrupts a fade to an unkeyed animation.
-// Neither the path mix nor the slider should regain the outgoing value.
-static int TestAdditiveConstraintInterruption(bool delayed)
+static void KeyAdditiveChannels(spine::Animation& animation, float firstKey, float value)
+{
+    using namespace spine;
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    RotateTimeline* rotate = new RotateTimeline(1, 0, 0);
+    rotate->setFrame(0, firstKey, value);
+    timelines.add(rotate);
+    ScaleTimeline* scale = new ScaleTimeline(1, 0, 0);
+    scale->setFrame(0, firstKey, 1 + value, 1 + value);
+    timelines.add(scale);
+    ShearXTimeline* shear = new ShearXTimeline(1, 0, 0);
+    shear->setFrame(0, firstKey, value);
+    timelines.add(shear);
+    PathConstraintPositionTimeline* position = new PathConstraintPositionTimeline(1, 0, 0);
+    position->setFrame(0, firstKey, value);
+    timelines.add(position);
+    PathConstraintMixTimeline* mix = new PathConstraintMixTimeline(1, 0, 0);
+    mix->setFrame(0, firstKey, 0, value, 0);
+    timelines.add(mix);
+    SliderTimeline* time = new SliderTimeline(1, 0, 1);
+    time->setFrame(0, firstKey, value);
+    timelines.add(time);
+    SliderMixTimeline* sliderMix = new SliderMixTimeline(1, 0, 1);
+    sliderMix->setFrame(0, firstKey, value);
+    timelines.add(sliderMix);
+    animation.setTimelines(timelines, bones);
+    animation.setDuration(1);
+}
+
+// An additive offset interrupts a fade to an unkeyed animation. Before
+// its first key the offset must leave the fading bone and constraint poses alone.
+static int TestAdditiveInterruption(bool delayed)
 {
     using namespace spine;
     Animation sliderAnimation("slider");
@@ -292,32 +323,22 @@ static int TestAdditiveConstraintInterruption(bool delayed)
     PathConstraintData* path = new PathConstraintData("path");
     path->getBones().add(data.getBones()[1]);
     path->setSlot(*data.getSlots()[0]);
+    path->getSetupPose().setPosition(0);
     path->getSetupPose().setMixX(0);
     data.getConstraints().add(path);
     SliderData* slider = new SliderData("slider");
     slider->setAnimation(sliderAnimation);
+    slider->getSetupPose().setMix(0);
     data.getConstraints().add(slider);
     Skeleton skeleton(data);
 
     Animation lower("lower"), previous("previous"), empty("empty"), offset("offset");
-    auto keyConstraints = [](Animation& animation, float firstKey, float value) {
-        Array<int> bones;
-        Array<Timeline*> timelines;
-        PathConstraintMixTimeline* mix = new PathConstraintMixTimeline(1, 0, 0);
-        mix->setFrame(0, firstKey, 0, value, 0);
-        timelines.add(mix);
-        SliderTimeline* time = new SliderTimeline(1, 0, 1);
-        time->setFrame(0, firstKey, value);
-        timelines.add(time);
-        animation.setTimelines(timelines, bones);
-        animation.setDuration(1);
-    };
     if (!delayed)
     {
-        keyConstraints(lower, 0, 0);
+        KeyAdditiveChannels(lower, 0, 0);
     }
-    keyConstraints(previous, 0, 0.8f);
-    keyConstraints(offset, delayed ? 0.375f : 0, delayed ? 0 : 0.2f);
+    KeyAdditiveChannels(previous, 0, 0.8f);
+    KeyAdditiveChannels(offset, delayed ? 0.375f : 0, delayed ? 0 : 0.2f);
 
     AnimationStateData state_data(data);
     AnimationState state(state_data);
@@ -341,12 +362,28 @@ static int TestAdditiveConstraintInterruption(bool delayed)
         state.update(frame == 0 ? 0.25f : 0.125f);
         state.apply(skeleton);
         float expected = delayed ? late[frame] : immediate[frame];
-        float mix = static_cast<PathConstraint*>(skeleton.getConstraints()[0])->getPose().getMixX();
-        float time = static_cast<Slider*>(skeleton.getConstraints()[1])->getPose().getTime();
-        if (!(fabsf(mix - expected) <= 0.0001f && fabsf(time - expected) <= 0.0001f))
+        BonePose& bone = skeleton.getRootBone()->getPose();
+        PathConstraintPose& pathPose = static_cast<PathConstraint*>(skeleton.getConstraints()[0])->getPose();
+        SliderPose& sliderPose = static_cast<Slider*>(skeleton.getConstraints()[1])->getPose();
+        struct Channel
         {
-            fprintf(stderr, "Additive constraint frame %d expected %g, got path mix %g and slider time %g\n", frame, expected, mix, time);
-            ++failures;
+            const char* name;
+            float offset;
+        };
+        const Channel channels[] = {
+            { "rotation", bone.getRotation() }, { "shear X", bone.getShearX() },
+            { "scale X", bone.getScaleX() - 1 }, { "scale Y", bone.getScaleY() - 1 },
+            { "path position", pathPose.getPosition() }, { "path mix", pathPose.getMixX() },
+            { "slider time", sliderPose.getTime() }, { "slider mix", sliderPose.getMix() }
+        };
+        for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); ++i)
+        {
+            if (!(fabsf(channels[i].offset - expected) <= 0.0001f))
+            {
+                fprintf(stderr, "Additive %s (delayed %d) frame %d expected offset %g, got %g\n",
+                        channels[i].name, delayed, frame, expected, channels[i].offset);
+                ++failures;
+            }
         }
     }
     return failures;
@@ -754,8 +791,8 @@ int main()
     failures += TestInterruptedFade(false, -1, 0.125f, 0, false);
     failures += TestInterruptedFade(true, -1, 0.125f, 0.5f, false);
     failures += TestInterruptedFade(true, -1, 0.125f, 1, false);
-    failures += TestAdditiveConstraintInterruption(false);
-    failures += TestAdditiveConstraintInterruption(true);
+    failures += TestAdditiveInterruption(false);
+    failures += TestAdditiveInterruption(true);
     failures += TestMixProgress(false);
     failures += TestMixProgress(true);
     failures += TestInterruptedTrackDelay(false);
