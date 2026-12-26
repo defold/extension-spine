@@ -20,7 +20,8 @@ Preserve these local changes when updating the runtime.
   fade toward setup while lower tracks keep their current values.
   Crossfades hold only the properties that the next animation replaces.
   A delayed key that leaves the lower track untouched holds nothing until
-  playback reaches that key.
+  playback reaches that key. Interrupted fades account for the weight each
+  later key actually applies, including its alpha and any further interruption.
   Curves with different channel weights reuse Spine's own interpolation for
   each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so

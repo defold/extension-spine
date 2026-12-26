@@ -1040,16 +1040,21 @@ namespace dmSpine
         spine::Array<spine::TrackEntry*>& tracks = state.getTracks();
         for (size_t i = 0; i < tracks.size(); ++i)
         {
+            bool mixed_out = false;
             for (spine::TrackEntry* entry = tracks[i]; entry; entry = entry->getMixingFrom())
             {
+                // A completed interruption fades out every older entry, even
+                // when the interrupting animation has no key for this property.
+                spine::TrackEntry* to = entry->getMixingTo();
+                if (to && to->getMixTime() >= to->getMixDuration())
+                    mixed_out = true;
+
                 // Use the animation's property lookup to skip unkeyed script values.
                 if (entry->getAdditive() || entry->getDelay() > 0 || !entry->getAnimation().hasTimeline(id))
                     continue;
 
-                bool has_weight = entry->getAlpha() != 0.0f;
-                if (spine::TrackEntry* to = entry->getMixingTo())
-                    has_weight = has_weight && to->getMixTime() < to->getMixDuration();
-                else if (entry->getMixingFrom() && entry->getMixDuration() != 0.0f)
+                bool has_weight = !mixed_out && entry->getAlpha() != 0.0f;
+                if (entry->getMixingFrom() && entry->getMixDuration() != 0.0f)
                     has_weight = has_weight && entry->getMixTime() != 0.0f;
                 float time = entry->getAnimationTime();
                 if (entry->getReverse())

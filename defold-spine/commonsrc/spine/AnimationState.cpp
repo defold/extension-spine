@@ -566,28 +566,34 @@ void AnimationState::update(float delta) {
 }
 
 float AnimationState::mixAlpha(const TimelineMix &mix, TrackEntry &entry, Timeline &timeline, size_t channel, float alphaMix, float alphaHold) {
-	if (!(mix.mode & Hold)) return alphaMix;
-	TrackEntry *holdMix = mix.holdMix;
-	if (mix.mode & DelayedHold) {
-		// Current leaves the lower track untouched before the first key.
-		// A seek, loop or reverse playback can cross that key during a fade.
-		PropertyId id = timeline.getPropertyIds()[channel];
-		for (TrackEntry *next = entry._mixingTo; next && next != holdMix; next = next->_mixingTo) {
-			Animation &animation = *next->_animation;
-			// computeHold verified that each entry before holdMix keys this ID.
-			int index = *animation._timelineIndices.get(id);
-			Timeline &replacement = *animation._timelines[index];
+	if (!(mix.mode & CheckHold)) return (mix.mode & Hold) ? alphaHold : alphaMix;
+
+	// Each interruption fades the outgoing value. Later keyed timelines also
+	// blend away some of that value when applied. As with alphaHold, divide
+	// out the part they consume, accounting for interruptions of their own.
+	PropertyId id = timeline.getPropertyIds()[channel];
+	float weight = alphaMix, remaining = 1;
+	for (TrackEntry *next = entry._mixingTo; next; next = next->_mixingTo) {
+		float progress = next->mix();
+		if (next != entry._mixingTo) weight *= 1 - progress; // alphaMix includes the first transition.
+
+		float opacity = 0;
+		Animation &animation = *next->_animation;
+		// Additive offsets fade independently and never hold the base pose.
+		bool additive = (entry._additive || next->_additive) && timeline.getAdditive();
+		int *index = additive ? NULL : animation._timelineIndices.get(id);
+		if (index) {
+			Timeline &replacement = *animation._timelines[*index];
 			float time = next->getAnimationTime();
 			if (next->_reverse) time = animation.getDuration() - time;
-			if (time >= replacement.getFrames()[0]) continue;
-			int property = replacement.getPropertyIds().indexOf(id);
-			if (next->getTimelineMixFrom(index, property) != MixFrom_Current) continue;
-			if (next == entry._mixingTo) return alphaMix;
-			holdMix = next;
-			break;
+			// Current leaves the channel untouched before its first key.
+			if (time >= replacement.getFrames()[0] ||
+				next->getTimelineMixFrom(*index, replacement.getPropertyIds().indexOf(id)) != MixFrom_Current)
+				opacity = next->_alpha;
 		}
+		remaining = remaining * (1 - progress) + (1 - opacity) * progress;
 	}
-	return holdMix ? alphaHold * (1 - holdMix->mix()) : alphaHold;
+	return remaining > 0 ? weight / remaining : alphaHold;
 }
 
 // A combined curve can hold one channel while fading another. Reuse the
@@ -1282,24 +1288,20 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 			TimelineMix &channel = channels[c];
 			MixFrom base = from(track, timeline, c);
 			channel.mode = entry->_mixFromOverride ? entry->_mixFromOverride(*timeline, base) : base;
-			if (to && ids.size() && !timeline->getInstant() && !(entry->_additive && timeline->getAdditive())) {
-				// Hold only until the first entry that stops replacing this property.
-				for (TrackEntry *next = to; next; next = next->_mixingTo) {
-					int *index = next->_animation->_timelineIndices.get(ids[c]);
-					if ((next->_additive && timeline->getAdditive()) || !index) {
-						if (next != to) channel.holdMix = next;
-						break;
-					}
-					channel.mode |= Hold;
-					// An override can choose Current even without a lower track (e.g. additive tint).
-					if ((base == MixFrom_Current || next->_mixFromOverride) && next->_animation->_timelines[*index]->getFrames()[0] > 0) {
-						channel.mode |= DelayedHold;
-						// Two channels can start at different times in the replacement.
-						if (count > 1) split = true;
+			if (to && ids.size() && !timeline->getInstant()) {
+				if (to->_mixingTo) {
+					channel.mode |= CheckHold;
+				} else if (!((entry->_additive || to->_additive) && timeline->getAdditive())) {
+					int *index = to->_animation->_timelineIndices.get(ids[c]);
+					if (index) {
+						// An override can choose Current even without a lower track (e.g. additive tint).
+						bool mayUseCurrent = base == MixFrom_Current || to->_mixFromOverride;
+						bool delayed = mayUseCurrent && to->_animation->_timelines[*index]->getFrames()[0] > 0;
+						channel.mode |= delayed ? CheckHold : Hold;
 					}
 				}
 			}
-			if (channel.mode != channels[0].mode || channel.holdMix != channels[0].holdMix) split = true;
+			if (channel.mode != channels[0].mode || (count > 1 && (channel.mode & CheckHold))) split = true;
 		}
 
 		mixes[i] = channels[0];

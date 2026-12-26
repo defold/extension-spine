@@ -352,7 +352,6 @@ namespace spine {
 		// One record per timeline. Only curves whose channels mix differently
 		// need extra records, appended after the timeline records.
 		struct TimelineMix {
-			TrackEntry *holdMix;
 			int mode;
 			int extra;
 		};
@@ -560,7 +559,7 @@ namespace spine {
 	private:
 		static const int Mode = 3;
 		static const int Hold = 4;
-		static const int DelayedHold = 8;
+		static const int CheckHold = 8;
 
 		static const int AttachSetup = 1;
 		static const int AttachRetain = 2;

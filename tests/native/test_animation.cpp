@@ -5,6 +5,7 @@
 // c++ -std=c++11 -Idefold-spine/include tests/native/test_animation.cpp defold-spine/commonsrc/spine/*.cpp -o /tmp/test_spine_animation
 // /tmp/test_spine_animation
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <spine/spine.h>
@@ -204,6 +205,79 @@ static int TestDelayedFirstKey(bool previousKeysX)
     return 0;
 }
 
+// A shorter transition interrupts the fade. Both incoming keys match the
+// lower track, so activating either key should not make X jump.
+static int TestInterruptedFade(bool combined, float firstKey, float secondKey, float alpha, bool additive)
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation lower("lower"), previous("previous"), first("first"), second("second");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    auto keyX = [&](Animation& animation, float time) {
+        if (time < 0) return; // No X timeline.
+        TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+        x->setFrame(0, time, 0);
+        Array<Timeline*> keys;
+        keys.add(x);
+        animation.setTimelines(keys, bones);
+        animation.setDuration(2);
+    };
+    keyX(lower, 0);
+    keyX(first, firstKey);
+    keyX(second, secondKey);
+    if (combined)
+    {
+        TranslateTimeline* xy = new TranslateTimeline(1, 0, 0);
+        xy->setFrame(0, 0, 100, 20);
+        timelines.add(xy);
+    }
+    else
+    {
+        TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+        x->setFrame(0, 0, 100);
+        timelines.add(x);
+    }
+    previous.setTimelines(timelines, bones);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, lower, false);
+    state.setAnimation(1, previous, false).setAdditive(additive);
+    state.apply(skeleton);
+    state.setAnimation(1, first, false).setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    TrackEntry& last = state.setAnimation(1, second, false);
+    last.setMixDuration(0.25f);
+    last.setAlpha(alpha);
+
+    // At the midpoint the first fade has 62.5% left and the second has 50%.
+    const float weights[] = {0.75f, 0.3125f, 0, 0};
+    BonePose& pose = skeleton.getRootBone()->getPose();
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        state.update(frame == 0 ? 0.0f : 0.125f);
+        state.apply(skeleton);
+        float expectedX = 100 * weights[frame];
+        float expectedY = combined ? 20 * weights[frame] : 0;
+        // An additive offset fades independently. The first replacement
+        // then consumes 25% of it at the start and 37.5% * 50% halfway.
+        if (additive && frame < 2)
+            expectedX *= frame == 0 ? 0.75f : 1 - 0.375f * 0.5f;
+        if (!(fabsf(pose.getX() - expectedX) <= 0.0001f && fabsf(pose.getY() - expectedY) <= 0.0001f))
+        {
+            fprintf(stderr, "Interrupted fade (XY %d, keys %g/%g, alpha %g) frame %d expected (%g, %g), got (%g, %g)\n",
+                    combined, firstKey, secondKey, alpha, frame, expectedX, expectedY, pose.getX(), pose.getY());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Additive tint in Defold supplies its own base and requests Current even
 // without a lower RGB timeline. A late color key must let red fade to white.
 static int TestDelayedTintOverride()
@@ -256,6 +330,15 @@ int main()
     failures += TestPartialBlend(true);
     failures += TestDelayedFirstKey(false);
     failures += TestDelayedFirstKey(true);
+    failures += TestInterruptedFade(false, 1.5f, -1, 1, false);
+    failures += TestInterruptedFade(true, 1.5f, -1, 1, false);
+    failures += TestInterruptedFade(true, 1.5f, 1.5f, 1, false);
+    failures += TestInterruptedFade(false, 0, -1, 1, true);
+    // Either incoming track can start writing X at the interruption's midpoint.
+    failures += TestInterruptedFade(true, 0.375f, -1, 1, false);
+    failures += TestInterruptedFade(false, -1, 0.125f, 0, false);
+    failures += TestInterruptedFade(true, -1, 0.125f, 0.5f, false);
+    failures += TestInterruptedFade(true, -1, 0.125f, 1, false);
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);
     failures += TestScaleY(true);

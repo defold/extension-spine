@@ -250,6 +250,16 @@ local tests = {
     -- The first animation to key a property does, the ones after it only do with MIX_BLEND_SETUP.
     { "zero weight above the additive animation", function(model)
         check_other_animation(model, "target_50", { track = 3, alpha = 0 }, 105, 105)
+
+        -- Interrupt an upper-track fade after assigning a new target. The
+        -- outgoing X key now has zero weight and must leave the target intact.
+        play(model, "target_50_x", { track = 3 })
+        wait_frame()
+        play(model, "none", { track = 3, blend_duration = 1 })
+        set_ik_position(model, 100)
+        wait_frame()
+        play(model, "none", { track = 3 })
+        check_position(model, "ik_target", 105, 0)
     end },
 
     { "before first key above the additive animation", function(model)
