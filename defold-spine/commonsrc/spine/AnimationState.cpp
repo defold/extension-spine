@@ -1252,8 +1252,6 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 	for (size_t i = 0; i < timelinesCount; ++i) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &ids = timeline->getPropertyIds();
-		int mixFrom = from(track, timeline, ids);
-		if (entry->_mixFromOverride) mixFrom = entry->_mixFromOverride(*timeline, (MixFrom) (mixFrom & Mode));
 
 		// Bone and color curves have at most three independent channels.
 		// Instant timelines (including draw order folders) stay indivisible.
@@ -1262,7 +1260,8 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 		bool split = false;
 		for (size_t c = 0; c < count; ++c) {
 			TimelineMix &channel = channels[c];
-			channel.mode = mixFrom & (SetupChannel << c) ? Setup : mixFrom & Mode;
+			MixFrom base = from(track, timeline, c);
+			channel.mode = entry->_mixFromOverride ? entry->_mixFromOverride(*timeline, base) : base;
 			if (to && ids.size() && !timeline->getInstant() && !(entry->_additive && timeline->getAdditive())) {
 				// Hold only until the first entry that stops replacing this property.
 				for (TrackEntry *next = to; next; next = next->_mixingTo) {
@@ -1284,24 +1283,24 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 	}
 }
 
-int AnimationState::from(TrackEntry *track, Timeline *timeline, Array<PropertyId> &ids) {
-	int mixFrom = Setup, setupMask = 0;
-	// Bone and color curves key up to three properties. Draw order folders
-	// can have arbitrarily many IDs and are never interpolated.
-	bool combined = ids.size() > 1 && ids.size() <= 3 && !timeline->getInstant();
-	for (size_t i = 0, n = ids.size(); i < n; i++) {
+MixFrom AnimationState::from(TrackEntry *track, Timeline *timeline, size_t channel) {
+	Array<PropertyId> &ids = timeline->getPropertyIds();
+	if (!timeline->getRTTI().isExactly(DrawOrderFolderTimeline::rtti)) {
+		// Before the first key a previous entry on this track fades to setup,
+		// while a value supplied by a lower track must be left alone.
+		if (!ids.size()) return MixFrom_Setup;
+		TrackEntry *owner = _propertyIDs.putMissing(ids[channel], track);
+		if (!owner) return MixFrom_Setup;
+		return owner == track ? MixFrom_First : MixFrom_Current;
+	}
+
+	// A folder sets a single draw order for all its slots.
+	MixFrom base = MixFrom_Setup;
+	for (size_t i = 0; i < ids.size(); ++i) {
 		TrackEntry *owner = _propertyIDs.putMissing(ids[i], track);
-		if (owner == NULL) {
-			if (combined) setupMask |= SetupChannel << i;
-		} else if (owner != track)
-			mixFrom = Current;
-		else if (mixFrom != Current)
-			mixFrom = First;
+		if (owner && base != MixFrom_Current) base = owner == track ? MixFrom_First : MixFrom_Current;
 	}
-	if (mixFrom == Current || (combined && mixFrom == First)) return mixFrom | setupMask;
-	if (timeline->getRTTI().isExactly(DrawOrderFolderTimeline::rtti)) {
-		TrackEntry **first = _propertyIDs.get(DrawOrderTimeline::getPropertyId());
-		if (first != NULL) return *first != track ? Current : First;
-	}
-	return mixFrom;
+	TrackEntry **first = _propertyIDs.get(DrawOrderTimeline::getPropertyId());
+	if (first && *first != track) return MixFrom_Current;
+	return first && base == MixFrom_Setup ? MixFrom_First : base;
 }
