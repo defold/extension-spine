@@ -107,7 +107,9 @@ namespace dmSpine
             region.setPackedHeight(unrotated ? (int) animation->m_Height : (int) animation->m_Width);
             region.setRegionWidth(unrotated ? (int) animation->m_Width : (int) animation->m_Height);
             region.setRegionHeight(unrotated ? (int) animation->m_Height : (int) animation->m_Width);
-            region.setRendererObject(&region);
+            // SkeletonRenderer batches by texture identity. Regions on a single
+            // texture can share a stable key even when their UVs are rotated.
+            region.setRendererObject(texture_set_ddf->m_PageCount <= 1 ? regions : &region);
 
             DEBUGLOG("region %u '%s': uv=(%.3f, %.3f)-(%.3f, %.3f), rotated=%d",
                      i, animation->m_Id, region.getU(), region.getV(), region.getU2(), region.getV2(), !unrotated);
