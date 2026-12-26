@@ -2854,9 +2854,7 @@ namespace dmSpine
             !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
             return false;
 
-        skin_a->addSkin(*skin_b);
-        if (component->m_SkeletonInstance->getSkin() == skin_a)
-            component->m_SkeletonInstance->updateCache();
+        MergeSkin(component->m_SceneData, component->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
 
         return true;
     }
@@ -2870,9 +2868,7 @@ namespace dmSpine
             !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
             return false;
 
-        skin_a->copySkin(*skin_b);
-        if (component->m_SkeletonInstance->getSkin() == skin_a)
-            component->m_SkeletonInstance->updateCache();
+        MergeSkin(component->m_SceneData, component->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
 
         return true;
     }

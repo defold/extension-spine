@@ -211,7 +211,7 @@ namespace dmSpine
             delete data->m_Skeleton;
 
         // SkeletonData owns the normal attachment references. Detached
-        // attachments retained by clear_skin must be released only afterward.
+        // attachments retained by skin mutations must be released only afterward.
         for (uint32_t i = 0; i < data->m_RetainedAttachments.Size(); ++i)
         {
             spine::Attachment* attachment = data->m_RetainedAttachments[i];

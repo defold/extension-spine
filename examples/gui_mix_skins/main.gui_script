@@ -19,12 +19,22 @@ local function run_shared_skin_regression(self)
     gui.cancel_spine(self.spine_node)
     gui.cancel_spine(shared_node)
 
+    -- Each copy owns different attachments. Replace them while both skeletons
+    -- are using them, then let the renderer visit the old poses on the next frame.
     gui.clear_spine_skin(self.spine_node, "base_empty")
-    gui.add_spine_skin(self.spine_node, "base_empty", "blue_body")
+    gui.copy_spine_skin(self.spine_node, "base_empty", "original_head")
     gui.set_spine_skin(self.spine_node, "base_empty")
     gui.set_spine_skin(shared_node, "base_empty")
+    gui.copy_spine_skin(self.spine_node, "base_empty", "blue_head")
+    gui.set_spine_skin(self.spine_node, "base_empty")
+    gui.add_spine_skin(self.spine_node, "base_empty", "original_head")
+    timer.delay(0.1, false, function()
+        print("GUI shared skin copy and add replacement completed")
+        gui.clear_spine_skin(self.spine_node, "base_empty")
+        gui.add_spine_skin(self.spine_node, "base_empty", "blue_body")
+        gui.set_spine_skin(self.spine_node, "base_empty")
+        gui.set_spine_skin(shared_node, "base_empty")
 
-    timer.delay(0, false, function()
         -- Leave base_empty as the final owner, then remove those attachments
         -- while both skeleton instances still have slot poses for the skin.
         gui.clear_spine_skin(shared_node, "blue_body")

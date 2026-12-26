@@ -30,6 +30,34 @@ namespace dmSpine
         }
     }
 
+    enum SkinOperation
+    {
+        SKIN_ADD,
+        SKIN_COPY,
+    };
+
+    static inline void MergeSkin(SpineSceneData* scene_data, spine::Skeleton* skeleton, spine::Skin* dest, spine::Skin* source, SkinOperation operation)
+    {
+        // Spine releases the previous attachment inside setAttachment(). Slots on
+        // this and other skeletons can still use it until their pose changes.
+        spine::Skin::AttachmentMap::Entries entries = source->getAttachments();
+        while (entries.hasNext())
+        {
+            spine::Skin::AttachmentMap::Entry& entry = entries.next();
+            spine::Attachment* old = dest->getAttachment(entry._slotIndex, entry._placeholder);
+            if (old && old->getRefCount() == 1 && (operation == SKIN_COPY || old != entry._attachment))
+                RetainSceneAttachment(scene_data, old);
+        }
+
+        if (operation == SKIN_COPY)
+            dest->copySkin(*source);
+        else
+            dest->addSkin(*source);
+
+        if (skeleton->getSkin() == dest)
+            skeleton->updateCache();
+    }
+
     static inline void ClearSkinAttachments(SpineSceneData* scene_data, spine::Skeleton* skeleton, spine::Skin* skin)
     {
         // Restart iteration after every removal because AttachmentMap iterators
