@@ -455,9 +455,10 @@ static bool PlayAnimation(InternalGuiNode* node, dmhash_t animation_id, dmGui::P
     // Clear any existing callback for this track
     ClearTrackCallback(node, &targetTrack);
 
-    // Set up the track
-    targetTrack.m_AnimationId = animation_id;
+    // Replaying the same animation before its first update can synchronously
+    // dispose the old entry and clear its ID inside setAnimation().
     targetTrack.m_AnimationInstance = &node->m_AnimationStateInstance->setAnimation(trackIndex, *animation, loop != 0);
+    targetTrack.m_AnimationId = animation_id;
     targetTrack.m_Playback = playback;
     targetTrack.m_CallbackInfo = callback;
     targetTrack.m_CallbackId++;

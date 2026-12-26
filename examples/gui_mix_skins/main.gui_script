@@ -25,10 +25,14 @@ local function run_shared_skin_regression(self)
         self.skin_timer = nil
     end
 
-    -- The second node shares the same Spine scene resource, but has its own
-    -- skeleton and slot poses. Keep it offscreen so the normal demo layout is
-    -- unchanged while automation exercises shared attachment ownership.
-    local shared_node = gui.new_spine_node(vmath.vector3(-1000, -1000, 0), "spineboy_mix")
+    -- init() replays the default animation before the first update. The
+    -- replacement must keep its ID so a clone can restore the playing track.
+    assert(gui.get_spine_animation(self.spine_node) == hash("run"), "Replaying run lost its animation ID")
+    local shared_node = gui.clone_tree(self.spine_node)[gui.get_id(self.spine_node)]
+    assert(gui.get_spine_animation(shared_node) == hash("run"), "Clone lost the replayed animation")
+
+    -- The clone shares the scene but has its own skeleton and slot poses.
+    gui.set_position(shared_node, vmath.vector3(-1000, -1000, 0))
     self.skin_regression_node = shared_node
     gui.cancel_spine(self.spine_node)
     gui.cancel_spine(shared_node)
