@@ -178,6 +178,7 @@ namespace spine {
 		Map<PropertyId, int> _timelineIndices;
 		Array<int> _bones;
 		float _duration;
+		bool _hasOverlappingTimelines;
 		String _name;
 		Color _color;
 	};

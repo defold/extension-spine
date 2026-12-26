@@ -475,6 +475,109 @@ static int TestInterruptedTrackDelay(bool useMixDuration)
     return 1;
 }
 
+static void KeyTranslation(spine::Animation& animation, float value, spine::TranslateXTimeline* x, bool xFirst)
+{
+    using namespace spine;
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateTimeline* xy = new TranslateTimeline(1, 0, 0);
+    xy->setFrame(0, 0, value, value);
+    if (x && xFirst)
+        timelines.add(x);
+    timelines.add(xy);
+    if (x && !xFirst)
+        timelines.add(x);
+    animation.setTimelines(timelines, bones);
+    animation.setDuration(1);
+}
+
+// Translate and TranslateX both write X. Both timelines still apply, but
+// the transition must consume the X weight only once, just as it does for Y.
+static int TestOverlappingTimelines(bool overlapOutgoing)
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation previous("previous"), empty("empty"), next("next");
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 0);
+    KeyTranslation(previous, 100, overlapOutgoing ? x : 0, false);
+    KeyTranslation(next, 0, overlapOutgoing ? 0 : x, false);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, previous, false);
+    state.apply(skeleton);
+    state.setAnimation(0, empty, false).setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    state.setAnimation(0, next, false).setMixDuration(1);
+    state.update(0.25f);
+
+    // The old XY key contributes 100 * 0.5 * 0.75. The extra X key
+    // blends toward zero by 0.5 on the way out or 0.25 on the way in.
+    float expectedX = 37.5f * (overlapOutgoing ? 0.5f : 0.75f);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        state.apply(skeleton);
+        BonePose& pose = skeleton.getRootBone()->getPose();
+        if (pose.getX() != expectedX || pose.getY() != 37.5f)
+        {
+            fprintf(stderr, "Overlapping timelines (outgoing %d) pass %d expected (%g, 37.5), got (%g, %g)\n",
+                    overlapOutgoing, pass, expectedX, pose.getX(), pose.getY());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// A lower track makes the delayed X key leave the current value alone.
+// The active XY timeline still replaces X, regardless of timeline order.
+static int TestDelayedOverlap(bool interrupted, bool xFirst)
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation lower("lower"), previous("previous"), empty("empty"), next("next");
+    KeyTranslation(lower, 0, 0, false);
+    KeyTranslation(previous, 100, 0, false);
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0.5f, 0);
+    KeyTranslation(next, 0, x, xFirst);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, lower, false);
+    state.setAnimation(1, previous, false);
+    state.apply(skeleton);
+    if (interrupted)
+    {
+        state.setAnimation(1, empty, false).setMixDuration(1);
+        state.update(0.25f);
+        state.apply(skeleton);
+    }
+    state.setAnimation(1, next, false).setMixDuration(1);
+    for (int step = 1; step <= 2; ++step)
+    {
+        state.update(0.25f);
+        state.apply(skeleton);
+        float fade = 1 - step * 0.25f;
+        float expectedY = 100 * fade * (interrupted ? fade - 0.25f : 1);
+        float expectedX = step == 1 ? expectedY : expectedY * fade;
+        BonePose& pose = skeleton.getRootBone()->getPose();
+        if (pose.getX() != expectedX || pose.getY() != expectedY)
+        {
+            fprintf(stderr, "Delayed overlap (interrupted %d, X first %d) step %d expected (%g, %g), got (%g, %g)\n",
+                    interrupted, xFirst, step, expectedX, expectedY, pose.getX(), pose.getY());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Global wind and gravity both target index -1. During an interruption,
 // only the wind key should consume the outgoing wind's weight. Applying
 // the same pose again must not pick up a weight from the preceding frame.
@@ -593,6 +696,12 @@ int main()
     failures += TestMixProgress(true);
     failures += TestInterruptedTrackDelay(false);
     failures += TestInterruptedTrackDelay(true);
+    failures += TestOverlappingTimelines(false);
+    failures += TestOverlappingTimelines(true);
+    failures += TestDelayedOverlap(false, false);
+    failures += TestDelayedOverlap(false, true);
+    failures += TestDelayedOverlap(true, false);
+    failures += TestDelayedOverlap(true, true);
     failures += TestGlobalPhysicsWeights();
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);

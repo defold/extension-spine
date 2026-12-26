@@ -573,7 +573,11 @@ void AnimationState::update(float delta) {
 // shares one weight across all continuous channels. A delayed key can
 // start or stop replacing its channel on a seek, a loop or a reverse.
 bool AnimationState::needsPropertyWeights(TrackEntry *track) {
-	if (!track->_mixingFrom || !track->_mixingFrom->_mixingFrom) return false;
+	if (!track->_mixingFrom) return false;
+	// A single timeline lookup cannot tell whether another writer of
+	// the same property is active before a delayed key.
+	if (track->_animation->_hasOverlappingTimelines) return true;
+	if (!track->_mixingFrom->_mixingFrom) return false;
 	for (TrackEntry *to = track; to->_mixingFrom; to = to->_mixingFrom) {
 		TrackEntry *from = to->_mixingFrom;
 		Array<Timeline *> &timelines = from->_animation->_timelines;
@@ -609,14 +613,16 @@ void AnimationState::computeMixWeights(TrackEntry &entry, float progress, float 
 		for (size_t c = 0; c < count; ++c) {
 			size_t index = c ? first.extra + c - 1 : i;
 			const MixWeight &weight = _mixWeights[entry._mixOffset + index];
-			if (weight.previous < 0) continue;
-			float remaining = weight.remaining;
+			bool shared = weight.previous >= entry._mixOffset;
+			const MixWeight &firstWriter = shared ? _mixWeights[weight.previous] : weight;
+			if (firstWriter.previous < 0) continue;
+			float remaining = firstWriter.remaining;
 			if (!additive && (time >= timeline.getFrames()[0] || (entry._timelineMix[index].mode & Mode) != MixFrom_Current)) {
-				// Replace only this entry's share. Keep the small residual
-				// accurate even when an opaque transition is almost complete.
+				// Each active writer starts from the same weight, so they
+				// consume this entry's share only once.
 				remaining = (remaining - fade) + nextFade + unused;
-			}
-			_mixWeights[weight.previous].remaining = remaining;
+			} else if (shared) continue; // An idle writer must not undo an active one.
+			_mixWeights[firstWriter.previous].remaining = remaining;
 		}
 	}
 }
@@ -625,7 +631,8 @@ float AnimationState::mixAlpha(TrackEntry &entry, size_t index, Timeline &timeli
 	int mode = entry._timelineMix[index].mode;
 	if (mode & PerProperty) {
 		if (entry._additive && timeline.getAdditive()) return faded;
-		float remaining = _mixWeights[entry._mixOffset + index].remaining;
+		const MixWeight &weight = _mixWeights[entry._mixOffset + index];
+		float remaining = weight.previous >= entry._mixOffset ? _mixWeights[weight.previous].remaining : weight.remaining;
 		return remaining > 0 ? faded / remaining : alphaHold;
 	}
 	if (!(mode & CheckHold)) return (mode & Hold) ? alphaHold : alphaMix;
@@ -1353,13 +1360,14 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track, int first
 			MixFrom base = from(track, timeline, c);
 			channel.mode = entry->_mixFromOverride ? entry->_mixFromOverride(*timeline, base) : base;
 			if (firstWeight >= 0 && ids.size() && !timeline->getInstant()) {
-				// Weights parallel the timeline records, including split channels.
-				// Indices remain valid when growing the array. Never link tracks.
+				// Match the timeline records, including split channels.
 				int index = c ? (int) _mixWeights.size() : entry->_mixOffset + (int) i;
 				if (c) _mixWeights.add(MixWeight{-1, 1});
 				PropertyState &property = *_propertyIDs.get(ids[c]);
+				// Only link within this track. All writers of a property
+				// in one entry share the first writer's incoming weight.
 				if (property.latest >= firstWeight) _mixWeights[index].previous = property.latest;
-				property.latest = index;
+				if (property.latest < entry->_mixOffset) property.latest = index;
 				if (to) channel.mode |= PerProperty;
 				if (count > 1) split = true;
 			} else if (to && ids.size() && !timeline->getInstant()) {

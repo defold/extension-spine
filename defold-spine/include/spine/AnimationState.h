@@ -578,11 +578,11 @@ namespace spine {
 			int latest;
 		};
 		struct MixWeight {
-			int previous;
+			int previous; // Earlier entry to update, or same-entry writer whose weight we share.
 			float remaining;
 		};
 		Map<PropertyId, PropertyState> _propertyIDs;
-		// Only interrupted tracks with different channel weights need scratch space.
+		// Scratch weights for overlapping timelines and interrupted fades with different channel weights.
 		Array<MixWeight> _mixWeights;
 		bool _animationsChanged;
 

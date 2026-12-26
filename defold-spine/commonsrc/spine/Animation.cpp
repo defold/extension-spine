@@ -41,7 +41,7 @@
 
 using namespace spine;
 
-Animation::Animation(const String &name) : _timelines(), _timelineIndices(), _bones(), _duration(0), _name(name), _color(1, 1, 1, 1) {
+Animation::Animation(const String &name) : _timelines(), _timelineIndices(), _bones(), _duration(0), _hasOverlappingTimelines(false), _name(name), _color(1, 1, 1, 1) {
 }
 
 bool Animation::hasTimeline(Array<PropertyId> &ids) {
@@ -113,12 +113,15 @@ void Animation::setTimelines(Array<Timeline *> &timelines, Array<int> &bones) {
 	_bones = bones;
 
 	size_t n = timelines.size();
+	size_t propertyCount = 0;
 	_timelineIndices.clear();
 	for (size_t i = 0; i < n; i++) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &propertyIds = timeline->getPropertyIds();
+		propertyCount += propertyIds.size();
 		for (size_t ii = 0; ii < propertyIds.size(); ii++) {
 			_timelineIndices.put(propertyIds[ii], (int) i);
 		}
 	}
+	_hasOverlappingTimelines = _timelineIndices.size() < propertyCount;
 }
