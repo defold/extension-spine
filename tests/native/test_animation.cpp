@@ -278,6 +278,80 @@ static int TestInterruptedFade(bool combined, float firstKey, float secondKey, f
     return 0;
 }
 
+// An additive constraint key interrupts a fade to an unkeyed animation.
+// Neither the path mix nor the slider should regain the outgoing value.
+static int TestAdditiveConstraintInterruption(bool delayed)
+{
+    using namespace spine;
+    Animation sliderAnimation("slider");
+    SkeletonData data;
+    BoneData* root = new BoneData(0, "root", 0);
+    data.getBones().add(root);
+    data.getBones().add(new BoneData(1, "moving", root));
+    data.getSlots().add(new SlotData(0, "path", *root));
+    PathConstraintData* path = new PathConstraintData("path");
+    path->getBones().add(data.getBones()[1]);
+    path->setSlot(*data.getSlots()[0]);
+    path->getSetupPose().setMixX(0);
+    data.getConstraints().add(path);
+    SliderData* slider = new SliderData("slider");
+    slider->setAnimation(sliderAnimation);
+    data.getConstraints().add(slider);
+    Skeleton skeleton(data);
+
+    Animation lower("lower"), previous("previous"), empty("empty"), offset("offset");
+    auto keyConstraints = [](Animation& animation, float firstKey, float value) {
+        Array<int> bones;
+        Array<Timeline*> timelines;
+        PathConstraintMixTimeline* mix = new PathConstraintMixTimeline(1, 0, 0);
+        mix->setFrame(0, firstKey, 0, value, 0);
+        timelines.add(mix);
+        SliderTimeline* time = new SliderTimeline(1, 0, 1);
+        time->setFrame(0, firstKey, value);
+        timelines.add(time);
+        animation.setTimelines(timelines, bones);
+        animation.setDuration(1);
+    };
+    if (!delayed)
+    {
+        keyConstraints(lower, 0, 0);
+    }
+    keyConstraints(previous, 0, 0.8f);
+    keyConstraints(offset, delayed ? 0.375f : 0, delayed ? 0 : 0.2f);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, lower, false);
+    state.setAnimation(1, previous, false);
+    state.apply(skeleton);
+    state.setAnimation(1, empty, false).setMixDuration(1);
+    state.update(0.5f);
+    state.apply(skeleton);
+    TrackEntry& entry = state.setAnimation(1, offset, false);
+    entry.setAdditive(true);
+    entry.setMixDuration(0.5f);
+
+    // At the midpoint the old value contributes 0.8 * 0.25 * 0.5.
+    // Without a lower key, a delayed offset must not fade it a second time.
+    const float immediate[] = {0.2f, 0.175f, 0.2f, 0.2f};
+    const float late[] = {0.1f, 0.025f, 0, 0};
+    int failures = 0;
+    for (int frame = 0; frame < 4; ++frame)
+    {
+        state.update(frame == 0 ? 0.25f : 0.125f);
+        state.apply(skeleton);
+        float expected = delayed ? late[frame] : immediate[frame];
+        float mix = static_cast<PathConstraint*>(skeleton.getConstraints()[0])->getPose().getMixX();
+        float time = static_cast<Slider*>(skeleton.getConstraints()[1])->getPose().getTime();
+        if (!(fabsf(mix - expected) <= 0.0001f && fabsf(time - expected) <= 0.0001f))
+        {
+            fprintf(stderr, "Additive constraint frame %d expected %g, got path mix %g and slider time %g\n", frame, expected, mix, time);
+            ++failures;
+        }
+    }
+    return failures;
+}
+
 // Additive tint in Defold supplies its own base and requests Current even
 // without a lower RGB timeline. A late color key must let red fade to white.
 static int TestDelayedTintOverride()
@@ -339,6 +413,8 @@ int main()
     failures += TestInterruptedFade(false, -1, 0.125f, 0, false);
     failures += TestInterruptedFade(true, -1, 0.125f, 0.5f, false);
     failures += TestInterruptedFade(true, -1, 0.125f, 1, false);
+    failures += TestAdditiveConstraintInterruption(false);
+    failures += TestAdditiveConstraintInterruption(true);
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);
     failures += TestScaleY(true);

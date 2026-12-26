@@ -26,6 +26,9 @@ Preserve these local changes when updating the runtime.
   each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so
   scripts can supply the base pose.
+- `PathConstraintMixTimeline` and `SliderTimeline` advertise their additive
+  support so the mixer fades the old value while adding the new offset.
+  Before its first key an additive offset leaves that fade untouched.
 - `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors
   and caps batches at 65,536 vertices so rebased 16-bit indices cannot wrap.
 - `Skin.cpp`, `Attachment`, `Slot.cpp` and `SlotPose` count pose references to

@@ -48,6 +48,7 @@ PathConstraintMixTimeline::PathConstraintMixTimeline(size_t frameCount, size_t b
 	: CurveTimeline(frameCount, PathConstraintMixTimeline::ENTRIES, bezierCount), ConstraintTimeline(), _constraintIndex(constraintIndex) {
 	PropertyId ids[] = {((PropertyId) Property_PathConstraintMix << 32) | constraintIndex};
 	setPropertyIds(ids, 1);
+	_additive = true;
 }
 
 PathConstraintMixTimeline::~PathConstraintMixTimeline() {
@@ -72,6 +73,8 @@ void PathConstraintMixTimeline::apply(Skeleton &skeleton, float lastTime, float 
 				pose._mixY = setup._mixY;
 				break;
 			case MixFrom_First:
+				// An additive timeline contributes nothing before its first key.
+				if (add) break;
 				pose._mixRotate += (setup._mixRotate - pose._mixRotate) * alpha;
 				pose._mixX += (setup._mixX - pose._mixX) * alpha;
 				pose._mixY += (setup._mixY - pose._mixY) * alpha;
