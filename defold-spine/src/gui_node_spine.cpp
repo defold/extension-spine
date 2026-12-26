@@ -389,7 +389,9 @@ static void SpineEventListener(spine::AnimationState* state, spine::EventType ty
     //     break;
     case spine::EventType_Complete:
         {
-            if (!track)
+            // An outgoing entry can complete after the new entry has taken
+            // ownership of the callback on the same track.
+            if (!track || track->m_AnimationInstance != entry)
                 break;
 
             //printf("Animation %s complete on track %i\n", entry->animation->name, entry->trackIndex);

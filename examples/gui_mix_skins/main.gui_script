@@ -1,5 +1,19 @@
 local tick_count = 0
 
+-- The outgoing run loop finishes during the blend. Only idle owns the callback.
+local function check_blend_completion(node, done)
+    gui.play_spine_anim(node, "run", gui.PLAYBACK_LOOP_FORWARD, { playback_rate = 12 })
+    timer.delay(0.1, false, function()
+        local options = { playback_rate = 8, blend_duration = 0.3 }
+        gui.play_spine_anim(node, "idle", gui.PLAYBACK_ONCE_FORWARD, options, function(self, node, id, message)
+            if id ~= hash("spine_animation_done") then return end
+            assert(message.animation_id == hash("idle"), "Outgoing animation consumed the idle callback")
+            print("GUI blend completion passed")
+            timer.delay(0, false, done)
+        end)
+    end)
+end
+
 local function run_shared_skin_regression(self)
     if self.skin_regression_running then
         return
@@ -50,9 +64,7 @@ local function run_shared_skin_regression(self)
             gui.set_spine_attachment(self.spine_node, "mouth", "mouth-smile")
             gui.set_spine_attachment(shared_node, "mouth", "mouth-smile")
             gui.play_spine_anim(self.spine_node, "run", gui.PLAYBACK_LOOP_FORWARD)
-            gui.play_spine_anim(shared_node, "run", gui.PLAYBACK_LOOP_FORWARD)
-
-            timer.delay(0, false, function()
+            check_blend_completion(shared_node, function()
                 gui.delete_node(shared_node)
                 self.skin_regression_node = nil
                 self.skin_regression_running = false
