@@ -1291,7 +1291,8 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 						break;
 					}
 					channel.mode |= Hold;
-					if (base == MixFrom_Current && next->_animation->_timelines[*index]->getFrames()[0] > 0) {
+					// An override can choose Current even without a lower track (e.g. additive tint).
+					if ((base == MixFrom_Current || next->_mixFromOverride) && next->_animation->_timelines[*index]->getFrames()[0] > 0) {
 						channel.mode |= DelayedHold;
 						// Two channels can start at different times in the replacement.
 						if (count > 1) split = true;

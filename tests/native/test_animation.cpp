@@ -204,12 +204,59 @@ static int TestDelayedFirstKey(bool previousKeysX)
     return 0;
 }
 
+// Additive tint in Defold supplies its own base and requests Current even
+// without a lower RGB timeline. A late color key must let red fade to white.
+static int TestDelayedTintOverride()
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    data.getSlots().add(new SlotData(0, "slot", *data.getBones()[0]));
+    Skeleton skeleton(data);
+    Animation previous("red"), next("blue");
+    Array<int> bones;
+    Array<Timeline*> timelines;
+    RGBTimeline* red = new RGBTimeline(1, 0, 0);
+    red->setFrame(0, 0, 1, 0, 0);
+    timelines.add(red);
+    previous.setTimelines(timelines, bones);
+    RGBTimeline* blue = new RGBTimeline(1, 0, 0);
+    blue->setFrame(0, 0.75f, 0, 0, 1);
+    timelines[0] = blue;
+    next.setTimelines(timelines, bones);
+    next.setDuration(1);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(1, previous, false);
+    state.apply(skeleton);
+    TrackEntry& entry = state.setAnimation(1, next, false);
+    entry.setAdditive(true);
+    entry.setMixFromOverride([](Timeline&, MixFrom) { return MixFrom_Current; });
+    entry.setMixDuration(0.5f);
+    Color& color = skeleton.getSlots()[0]->getPose().getColor();
+    const Color expected[] = {Color(1, 0.5f, 0.5f, 1), Color(1, 1, 1, 1), Color(0, 0, 1, 1)};
+    for (int frame = 0; frame < 3; ++frame)
+    {
+        color.set(1, 1, 1, 1);
+        state.update(0.25f);
+        state.apply(skeleton);
+        if (color.r != expected[frame].r || color.g != expected[frame].g || color.b != expected[frame].b)
+        {
+            fprintf(stderr, "Delayed tint frame %d got (%g, %g, %g)\n", frame, color.r, color.g, color.b);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main()
 {
     int failures = TestPartialBlend(false);
     failures += TestPartialBlend(true);
     failures += TestDelayedFirstKey(false);
     failures += TestDelayedFirstKey(true);
+    failures += TestDelayedTintOverride();
     failures += TestScaleY(false);
     failures += TestScaleY(true);
     failures += TestRGBBeforeFirstKey(spine::MixFrom_Setup, spine::Color(1, 0.5f, 0, 0.25f));
