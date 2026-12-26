@@ -649,7 +649,6 @@ namespace dmSpine
             ? scene_data->m_Skeleton->findSkin(skin_name)
             : 0;
         component->m_SkeletonInstance->setSkin(skin ? skin : scene_data->m_Skeleton->getDefaultSkin());
-        component->m_SkeletonInstance->setupPoseSlots();
 
         component->m_AnimationStateInstance = new spine::AnimationState(*scene_data->m_AnimationStateData);
         if (!component->m_AnimationStateInstance)

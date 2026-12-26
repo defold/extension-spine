@@ -1095,7 +1095,8 @@ static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNo
         return false;
     }
 
-    SetSkin(node, 0);
+    node->m_SkinId = 0;
+    node->m_SkeletonInstance->setSkin(scene_data->m_Skeleton->getDefaultSkin());
 
     node->m_AnimationStateInstance = new spine::AnimationState(*node->m_SceneData->m_AnimationStateData);
     if (!node->m_AnimationStateInstance)
