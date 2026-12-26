@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <spine/Array.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
@@ -66,8 +67,8 @@ inline uint32_t EnsureArrayFitsNumberGeometric(dmArray<T>& array, uint32_t num_t
 uint32_t CalcDrawDescCount(spine::Skeleton* skeleton);
 void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
 void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
-uint32_t GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs, dmArray<float>& scratch);
-void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, dmArray<float>& scratch);
+void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs);
+void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch);
 void MergeIndexedDrawDescs(const dmArray<SpineIndexedDrawDesc>& src, dmArray<SpineIndexedDrawDesc>& dst);
 
 } // dmSpine

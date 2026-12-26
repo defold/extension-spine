@@ -13,7 +13,6 @@
 
 namespace dmSpine
 {
-static const uint32_t ATTACHMENT_REGION_NUM_FLOATS = 8;
 static const float COLOR_BYTE_TO_FLOAT = 1.0f / 255.0f;
 
 static inline void SetDarkColor(SpineVertex* vertex, uint32_t color)
@@ -40,16 +39,6 @@ static inline void AddVertex(Vertex* vertex, float x, float y, float z, float u,
     vertex->a = a;
     SetDarkColor(vertex, dark_color);
     vertex->page_index = page_index;
-}
-
-template <typename T>
-static void EnsureArraySize(dmArray<T>& array, uint32_t size)
-{
-    if (array.Capacity() < size)
-    {
-        array.SetCapacity(size);
-    }
-    array.SetSize(size);
 }
 
 static inline bool IsRenderableCommand(const spine::RenderCommand* command)
@@ -139,10 +128,8 @@ void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* sk
     GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint);
 }
 
-static uint32_t GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
+static void GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
 {
-    uint32_t generated_vertex_count = 0;
-
     for (spine::RenderCommand* command = commands; command; command = command->next)
     {
         if (!IsRenderableCommand(command))
@@ -176,87 +163,46 @@ static uint32_t GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vert
             desc.m_BlendMode = (uint32_t) command->blendMode;
             draw_descs_out->Push(desc);
         }
-
-        generated_vertex_count += (uint32_t) command->numVertices;
     }
-
-    return generated_vertex_count;
 }
 
-uint32_t GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out, dmArray<float>& scratch_vertex_floats)
+void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
 {
-    (void) scratch_vertex_floats;
-
-    if (!skeleton)
-    {
-        return 0;
-    }
-
-    if (skeleton_renderer)
-    {
-        return GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, skeleton_renderer->render(*skeleton), world, color_tint, draw_descs_out);
-    }
-
-    spine::SkeletonRenderer fallback_renderer;
-    return GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, fallback_renderer.render(*skeleton), world, color_tint, draw_descs_out);
-}
-
-void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, dmArray<float>& scratch)
-{
-    // Clipping and visibility are intentionally ignored. The editor uses these
-    // conservative bounds when the first frame produces no render vertices.
-    EnsureArraySize(scratch, ATTACHMENT_REGION_NUM_FLOATS);
-
-    bounds.minX = FLT_MAX;
-    bounds.minY = FLT_MAX;
-    bounds.maxX = -FLT_MAX;
-    bounds.maxY = -FLT_MAX;
-
     if (!skeleton)
     {
         return;
     }
 
-    spine::Array<spine::Slot*>& draw_order = skeleton->getDrawOrder().getAppliedPose();
-    for (size_t i = 0; i < draw_order.size(); ++i)
+    if (skeleton_renderer)
     {
-        spine::Slot* slot = draw_order[i];
-        spine::Attachment* attachment = slot->getAppliedPose().getAttachment();
-        if (!attachment)
-        {
-            continue;
-        }
+        GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, skeleton_renderer->render(*skeleton), world, color_tint, draw_descs_out);
+        return;
+    }
 
-        size_t num_world_vertex_floats = 0;
-        if (attachment->getRTTI().instanceOf(spine::RegionAttachment::rtti))
-        {
-            spine::RegionAttachment* region = static_cast<spine::RegionAttachment*>(attachment);
-            EnsureArraySize(scratch, ATTACHMENT_REGION_NUM_FLOATS);
-            region->computeWorldVertices(*slot, region->getOffsets(slot->getAppliedPose()).buffer(), scratch.Begin(), 0, 2);
-            num_world_vertex_floats = ATTACHMENT_REGION_NUM_FLOATS;
-        }
-        else if (attachment->getRTTI().instanceOf(spine::MeshAttachment::rtti))
-        {
-            spine::MeshAttachment* mesh = static_cast<spine::MeshAttachment*>(attachment);
-            num_world_vertex_floats = mesh->getWorldVerticesLength();
-            EnsureArraySize(scratch, (uint32_t) num_world_vertex_floats);
-            mesh->computeWorldVertices(*skeleton, *slot, 0, num_world_vertex_floats, scratch.Begin(), 0, 2);
-        }
-        else
-        {
-            continue;
-        }
+    spine::SkeletonRenderer fallback_renderer;
+    GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, fallback_renderer.render(*skeleton), world, color_tint, draw_descs_out);
+}
 
-        for (size_t vertex = 0; vertex < num_world_vertex_floats; vertex += 2)
+void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch)
+{
+    // Use unclipped bounds for culling and the editor's empty vertex buffer fallback.
+    // Spine returns negative extents when no active attachments contribute.
+    float width, height;
+    if (skeleton)
+    {
+        skeleton->getBounds(bounds.minX, bounds.minY, width, height, scratch, 0);
+        if (width >= 0.0f && height >= 0.0f)
         {
-            float x = scratch[vertex];
-            float y = scratch[vertex + 1];
-            bounds.minX = dmMath::Min(x, bounds.minX);
-            bounds.minY = dmMath::Min(y, bounds.minY);
-            bounds.maxX = dmMath::Max(x, bounds.maxX);
-            bounds.maxY = dmMath::Max(y, bounds.maxY);
+            bounds.maxX = bounds.minX + width;
+            bounds.maxY = bounds.minY + height;
+            return;
         }
     }
+
+    bounds.minX = FLT_MAX;
+    bounds.minY = FLT_MAX;
+    bounds.maxX = -FLT_MAX;
+    bounds.maxY = -FLT_MAX;
 }
 
 void MergeIndexedDrawDescs(const dmArray<SpineIndexedDrawDesc>& src, dmArray<SpineIndexedDrawDesc>& dst)

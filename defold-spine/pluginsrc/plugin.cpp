@@ -79,7 +79,7 @@ struct SpineFile
     dmArray<dmSpine::SpineIndexedDrawDesc>  m_DrawDescs;
     dmArray<dmSpine::SpineIndexedDrawDesc>  m_DrawDescScratch;
     dmArray<dmSpine::SpineIndexedDrawDesc>  m_MergedDrawDescScratch;
-    dmArray<float>                           m_GeometryScratch;
+    spine::Array<float>                     m_BoundsScratch;
     uint32_t                                m_VertexBufferVersion;
     uint32_t                                m_IndexBufferVersion;
     dmhash_t                                m_CurrentSkin;
@@ -666,7 +666,7 @@ extern "C" DM_DLLEXPORT AABB SPINE_GetAABB(void* _file)
     if (size == 0 && file->m_SkeletonInstance)
     {
         dmSpine::SpineModelBounds bounds;
-        dmSpine::GetSkeletonBounds(file->m_SkeletonInstance, bounds, file->m_GeometryScratch);
+        dmSpine::GetSkeletonBounds(file->m_SkeletonInstance, bounds, file->m_BoundsScratch);
         if (bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY)
         {
             aabb.minX = bounds.minX;
@@ -803,7 +803,7 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
             file->m_DrawDescScratch.SetCapacity(new_capacity);
         }
 
-        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescScratch, file->m_GeometryScratch);
+        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescScratch);
 
         MergeIndexedDrawDescs(file->m_DrawDescScratch, file->m_MergedDrawDescScratch);
 

@@ -125,7 +125,7 @@ namespace dmSpine
         dmArray<dmRender::RenderObject>         m_RenderObjects;
         dmArray<dmRender::RenderObject*>        m_RenderObjectOverflowBlocks;
         dmArray<dmSpine::SpineModelBounds>      m_BoundingBoxes;
-        dmArray<float>                           m_GeometryScratch;
+        spine::Array<float>                     m_BoundsScratch;
         dmGraphics::HVertexDeclaration          m_VertexDeclaration;
         dmGraphics::HVertexBuffer               m_VertexBuffer;
         dmGraphics::HIndexBuffer                m_IndexBuffer;
@@ -1649,7 +1649,7 @@ namespace dmSpine
             uint32_t vertex_start          = vertices.Size();
             uint32_t component_index_start = indices.Size();
             uint32_t desc_start            = world->m_DrawDescBuffer.Size();
-            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, world->m_SkeletonRenderer, component->m_World, Vector4(1.0f), use_inherit_blend ? &world->m_DrawDescBuffer : 0, world->m_GeometryScratch);
+            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, world->m_SkeletonRenderer, component->m_World, Vector4(1.0f), use_inherit_blend ? &world->m_DrawDescBuffer : 0);
 
             // Only components drawn by several dispatches (this frame or the last) are cached. Caching the others
             // would only keep their geometry alive for no reuse.
@@ -1858,7 +1858,7 @@ namespace dmSpine
                 continue;
 
             SpineModelBounds& bounds = world->m_BoundingBoxes[i];
-            dmSpine::GetSkeletonBounds(component.m_SkeletonInstance, bounds, world->m_GeometryScratch);
+            dmSpine::GetSkeletonBounds(component.m_SkeletonInstance, bounds, world->m_BoundsScratch);
         }
 
         // Prepare list submit
