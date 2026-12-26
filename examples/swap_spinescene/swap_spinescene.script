@@ -24,8 +24,22 @@ local function run_shared_skin_regression(self)
     -- scene so the timed demo can continue with valid attachments.
     timer.delay(0.1, false, function()
         local recovery_scene = go.get("#spine_b", "spine_scene")
-        go.set("#spine_a", "spine_scene", recovery_scene)
-        spine.play_anim("#spine_a", "idle", go.PLAYBACK_LOOP_FORWARD)
+        -- Queue both footsteps and completion in one update. Cancelling on
+        -- the first footstep must not redirect either remaining message.
+        local replaced = false
+        local fast = { playback_rate = 1000 }
+        spine.play_anim("#spine_a", "run", go.PLAYBACK_ONCE_FORWARD, fast, function(self, id)
+            if id ~= hash("spine_event") then return end
+            spine.cancel("#spine_a")
+            spine.play_anim("#spine_a", "idle", go.PLAYBACK_ONCE_FORWARD, fast, function(self, id, message)
+                assert(message.animation_id == hash("idle"), "Old model animation reached replacement callback")
+                if id ~= hash("spine_animation_done") then return end
+                replaced = true
+                go.set("#spine_a", "spine_scene", recovery_scene)
+                spine.play_anim("#spine_a", "idle", go.PLAYBACK_LOOP_FORWARD)
+                print("GO queued event replacement passed")
+            end)
+        end)
 
         -- Swap inside completion and reuse the same track. The old event queue
         -- must finish without consuming the new animation's callback.
@@ -46,6 +60,7 @@ local function run_shared_skin_regression(self)
         msg.post("/gui#swap", "test_callback_swap")
 
         timer.delay(0.4, false, function()
+            assert(replaced, "Missing model completion after track replacement")
             assert(completed, "Missing model completion after callback scene swap")
             for _, model in ipairs(SHARED_SKIN_MODELS) do
                 assert(go.get(model, "spine_scene") == recovery_scene)

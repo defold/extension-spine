@@ -374,53 +374,25 @@ static void SendSpineEvent(InternalGuiNode* node, spine::AnimationState* state, 
 static void SpineEventListener(spine::AnimationState* state, spine::EventType type, spine::TrackEntry* entry, spine::Event* event, void* user_data)
 {
     InternalGuiNode* node = (InternalGuiNode*)user_data;
+    // A prior event in this queue may have started a replacement animation.
     GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->getTrackIndex());
+    if (!track || track->m_AnimationInstance != entry)
+        return;
 
     switch (type)
     {
-    // case SP_ANIMATION_START:
-    //     printf("Animation %s started on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
-    // case SP_ANIMATION_INTERRUPT:
-    //     printf("Animation %s interrupted on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
-    // case SP_ANIMATION_END:
-    //     printf("Animation %s ended on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
     case spine::EventType_Complete:
-        {
-            // An outgoing entry can complete after the new entry has taken
-            // ownership of the callback on the same track.
-            if (!track || track->m_AnimationInstance != entry)
-                break;
+        if (!IsLooping(track->m_Playback))
+            SendAnimationDone(node, state, entry, event);
 
-            //printf("Animation %s complete on track %i\n", entry->animation->name, entry->trackIndex);
-            // TODO: Should we send event for looping animations as well?
-
-            if (!IsLooping(track->m_Playback))
-            {
-                // Only send the animation done event if it's not looping
-                // Note: SendAnimationDone will safely clear the callback with ID check
-                SendAnimationDone(node, state, entry, event);
-            }
-
-            track = GetTrackFromIndex(node, entry->getTrackIndex());
-            if (track && track->m_AnimationInstance == entry && IsPingPong(track->m_Playback))
-            {
-                entry->setReverse(!entry->getReverse());
-            }
-
-        }
+        track = GetTrackFromIndex(node, entry->getTrackIndex());
+        if (track && track->m_AnimationInstance == entry && IsPingPong(track->m_Playback))
+            entry->setReverse(!entry->getReverse());
         break;
     case spine::EventType_Dispose:
-        {
-            if (track && track->m_AnimationInstance == entry)
-            {
-                ClearTrackCallback(node, track);
-                track->m_AnimationInstance = nullptr;
-                track->m_AnimationId = 0;
-            }
-        }
+        ClearTrackCallback(node, track);
+        track->m_AnimationInstance = nullptr;
+        track->m_AnimationId = 0;
         break;
     case spine::EventType_Event:
         SendSpineEvent(node, state, entry, event);

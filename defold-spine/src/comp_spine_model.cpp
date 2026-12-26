@@ -822,60 +822,28 @@ namespace dmSpine
         // The callbacks can change the tracks and the script values, so this can't wait until the animations are applied
         ForgetReplacedScriptValues(component);
 
-        // Events are explained here: http://esotericsoftware.com/spine-api-reference#AnimationStateListener
+        // A Lua callback can replace or cancel this track while Spine is
+        // draining events queued for the previous entry in the same frame.
+        SpineAnimationTrack* track = GetTrackFromIndex(component, entry->getTrackIndex());
+        if (!track || track->m_AnimationInstance != entry)
+            return;
+
         switch (type)
         {
-            // case spine::EventType_Start:
-            // {
-            //     printf("Animation %s started on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
-            // case spine::EventType_Interrupt:
-            // {
-            //     printf("Animation %s interrupted on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
-            // case spine::EventType_End:
-            // {
-            //     printf("Animation %s ended on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
             case spine::EventType_Complete:
             {
-                if (entry->getMixingTo() != 0)
-                {
-                    // While mixing, the previous animation completed.
-                    // The problem is that the track is already owned by the new animation, and we
-                    // cannot call the previous callback (as we haven't stored it)
-                    return;
-                }
-
-                SpineAnimationTrack& track = component->m_AnimationTracks[entry->getTrackIndex()];
-
-                // Should we look at the looping state?
-                if (!IsLooping(track.m_Playback))
-                {
-                    // We only send the event if it's not looping (same behavior as before)
+                if (!IsLooping(track->m_Playback))
                     SendAnimationDone(component, state, entry, event);
-                }
 
-                SpineAnimationTrack* current = GetTrackFromIndex(component, entry->getTrackIndex());
-                if (current && current->m_AnimationInstance == entry && IsPingPong(current->m_Playback))
-                {
+                track = GetTrackFromIndex(component, entry->getTrackIndex());
+                if (track && track->m_AnimationInstance == entry && IsPingPong(track->m_Playback))
                     entry->setReverse(!entry->getReverse());
-                }
                 break;
             }
             case spine::EventType_Dispose:
-            {
-                SpineAnimationTrack* track = GetTrackFromIndex(component, entry->getTrackIndex());
-                if (track && track->m_AnimationInstance == entry)
-                {
-                    ClearCompletionCallback(component, track);
-                    track->m_AnimationInstance = nullptr;
-                }
+                ClearCompletionCallback(component, track);
+                track->m_AnimationInstance = nullptr;
                 break;
-            }
             case spine::EventType_Event:
                 SendSpineEvent(component, state, entry, event);
                 break;
