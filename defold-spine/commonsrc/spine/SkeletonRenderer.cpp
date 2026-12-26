@@ -105,11 +105,6 @@ static RenderCommand *batchCommands(BlockAllocator &allocator, Array<RenderComma
 	while (i <= (int) commands.size()) {
 		RenderCommand *cmd = i < (int) commands.size() ? commands[i] : nullptr;
 
-		if (cmd && cmd->numVertices == 0 && cmd->numIndices == 0) {
-			i++;
-			continue;
-		}
-
 		if (cmd != nullptr && cmd->texture == first->texture && cmd->blendMode == first->blendMode && cmd->colors[0] == first->colors[0] &&
 			cmd->darkColors[0] == first->darkColors[0] && numIndices + cmd->numIndices < 0xffff) {
 			numVertices += cmd->numVertices;
@@ -230,6 +225,12 @@ RenderCommand *SkeletonRenderer::render(Skeleton &skeleton) {
 			uvs = &clipper.getClippedUVs();
 			indices = &clipper.getClippedTriangles();
 			indicesCount = (int32_t) (clipper.getClippedTriangles().size());
+		}
+
+		// A fully clipped slot has no first vertex color for batchCommands to compare.
+		if (verticesCount == 0 || indicesCount == 0) {
+			clipper.clipEnd(slot);
+			continue;
 		}
 
 		RenderCommand *cmd = createRenderCommand(_allocator, verticesCount, indicesCount, slot.getData().getBlendMode(), texture);
