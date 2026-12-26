@@ -133,7 +133,7 @@ namespace dmSpine
         // Geometry cache. Empty until a component is drawn by several dispatches in a frame.
         dmArray<SpineGeometryCacheEntry>        m_GeometryCache;        // Indexed by component index
         dmArray<SpinePendingCacheHit>           m_PendingCacheHits;     // Cache hits of the current dispatch
-        dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached per-slot draw descriptors (inherit blend mode)
+        dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached draw descriptors (inherit blend mode)
         dmArray<uint8_t>                        m_PackedIndexBufferData;
         dmArray<SpineIndexedDrawDesc>           m_DrawDescBuffer;
         dmArray<SpineIndexedDrawDesc>           m_MergedDrawDescBuffer;
@@ -1584,27 +1584,8 @@ namespace dmSpine
         SpinePassGeometry* pass                 = CurrentPass(world);
         dmArray<dmSpine::SpineVertex>& vertices = pass->m_Vertices;
         dmArray<uint32_t>& indices              = pass->m_Indices;
-        uint32_t index_start            = indices.Size();
-        uint32_t draw_desc_buffer_count = 0;
-
-        // This is a temporary scratch buffer just used for this batch call, so we make sure to reset it.
+        uint32_t index_start                    = indices.Size();
         world->m_DrawDescBuffer.SetSize(0);
-
-        for (uint32_t *i = begin; i != end; ++i)
-        {
-            component_index = (uint32_t)buf[*i].m_UserData;
-            if (use_inherit_blend)
-            {
-                const SpineModelComponent* component = (const SpineModelComponent*) components[component_index];
-                draw_desc_buffer_count += dmSpine::CalcDrawDescCount(component->m_SkeletonInstance);
-            }
-        }
-
-        if (draw_desc_buffer_count && draw_desc_buffer_count > world->m_DrawDescBuffer.Capacity())
-        {
-            uint32_t new_capacity = dmMath::Max(draw_desc_buffer_count, dmMath::Max(32U, world->m_DrawDescBuffer.Capacity() * 2));
-            world->m_DrawDescBuffer.SetCapacity(new_capacity);
-        }
 
         for (uint32_t *i = begin; i != end; ++i)
         {
@@ -1635,7 +1616,7 @@ namespace dmSpine
                 SpinePendingCacheHit hit = { component_index, out_index_start };
                 AppendArray(world->m_PendingCacheHits, &hit, 1);
 
-                if (use_inherit_blend)
+                if (use_inherit_blend && entry->m_DrawDescCount)
                 {
                     SpineIndexedDrawDesc* descs = AppendArray(world->m_DrawDescBuffer, world->m_FrameDrawDescData.Begin() + entry->m_DrawDescStart, entry->m_DrawDescCount);
                     for (uint32_t d = 0; d < entry->m_DrawDescCount; ++d)
@@ -1671,9 +1652,9 @@ namespace dmSpine
             entry->m_HasDrawDescs   = use_inherit_blend;
             entry->m_DrawDescStart  = world->m_FrameDrawDescData.Size();
             entry->m_DrawDescCount  = 0;
-            if (use_inherit_blend)
+            if (world->m_DrawDescBuffer.Size() > desc_start)
             {
-                // Draw descriptors are produced per batch and not retained, so these (one per slot) are copied
+                // Keep a component-relative copy before merging adjacent commands across the batch.
                 uint32_t desc_count = world->m_DrawDescBuffer.Size() - desc_start;
                 SpineIndexedDrawDesc* descs = AppendArray(world->m_FrameDrawDescData, world->m_DrawDescBuffer.Begin() + desc_start, desc_count);
                 for (uint32_t d = 0; d < desc_count; ++d)

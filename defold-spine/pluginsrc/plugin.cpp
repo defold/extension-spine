@@ -792,17 +792,9 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
     file->m_VertexBuffer.SetSize(0);
     file->m_IndexBuffer.SetSize(0);
 
-    uint32_t draw_desc_count = dmSpine::CalcDrawDescCount(file->m_SkeletonInstance);
-
     if (use_index_buffer)
     {
         file->m_DrawDescScratch.SetSize(0);
-        if (file->m_DrawDescScratch.Capacity() < draw_desc_count)
-        {
-            uint32_t new_capacity = dmMath::Max(draw_desc_count, dmMath::Max(16U, file->m_DrawDescScratch.Capacity() * 2));
-            file->m_DrawDescScratch.SetCapacity(new_capacity);
-        }
-
         dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescScratch);
 
         MergeIndexedDrawDescs(file->m_DrawDescScratch, file->m_MergedDrawDescScratch);

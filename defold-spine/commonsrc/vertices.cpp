@@ -1,12 +1,7 @@
 #include <common/vertices.h>
 
-#include <spine/Attachment.h>
-#include <spine/DrawOrder.h>
-#include <spine/MeshAttachment.h>
-#include <spine/RegionAttachment.h>
 #include <spine/Skeleton.h>
 #include <spine/SkeletonRenderer.h>
-#include <spine/Slot.h>
 
 #include <float.h>
 #include <dmsdk/dlib/math.h>
@@ -52,28 +47,6 @@ static inline void DecodeColor(uint32_t color, const dmVMath::Vector4& color_tin
     g = ((color >> 8) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getY();
     b = (color & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getZ();
     a = ((color >> 24) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getW();
-}
-
-uint32_t CalcDrawDescCount(spine::Skeleton* skeleton)
-{
-    if (!skeleton)
-    {
-        return 0;
-    }
-
-    uint32_t count = 0;
-    spine::Array<spine::Slot*>& draw_order = skeleton->getDrawOrder().getAppliedPose();
-    for (size_t i = 0; i < draw_order.size(); ++i)
-    {
-        spine::Attachment* attachment = draw_order[i]->getAppliedPose().getAttachment();
-        if (attachment &&
-            (attachment->getRTTI().instanceOf(spine::RegionAttachment::rtti) ||
-             attachment->getRTTI().instanceOf(spine::MeshAttachment::rtti)))
-        {
-            ++count;
-        }
-    }
-    return count;
 }
 
 template <typename Vertex>
@@ -157,11 +130,11 @@ static void GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vertex_b
 
         if (draw_descs_out)
         {
-            SpineIndexedDrawDesc desc = {};
+            uint32_t index = EnsureArrayFitsNumberGeometric(*draw_descs_out, 1);
+            SpineIndexedDrawDesc& desc = (*draw_descs_out)[index];
             desc.m_IndexStart = batch_index_start;
             desc.m_IndexCount = (uint32_t) command->numIndices;
             desc.m_BlendMode = (uint32_t) command->blendMode;
-            draw_descs_out->Push(desc);
         }
     }
 }
