@@ -105,8 +105,9 @@ static RenderCommand *batchCommands(BlockAllocator &allocator, Array<RenderComma
 	while (i <= (int) commands.size()) {
 		RenderCommand *cmd = i < (int) commands.size() ? commands[i] : nullptr;
 
+		// Sparse meshes can run out of 16-bit vertex indices before hitting the index count limit.
 		if (cmd != nullptr && cmd->texture == first->texture && cmd->blendMode == first->blendMode && cmd->colors[0] == first->colors[0] &&
-			cmd->darkColors[0] == first->darkColors[0] && numIndices + cmd->numIndices < 0xffff) {
+			cmd->darkColors[0] == first->darkColors[0] && numIndices + cmd->numIndices < 0xffff && numVertices + cmd->numVertices <= 0x10000) {
 			numVertices += cmd->numVertices;
 			numIndices += cmd->numIndices;
 		} else {

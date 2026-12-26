@@ -42,6 +42,7 @@ static void AddMesh(spine::SkeletonData& data, spine::TextureRegion& region, con
     data.getDefaultSkin()->setAttachment(index, name, mesh);
 }
 
+// A sparse mesh can exhaust the batch's 16-bit vertex range with very few indices.
 // Empty geometry must not supply the color used to decide whether commands match.
 static int TestBatch(int first_count, int second_count, int expected_commands)
 {
@@ -80,5 +81,6 @@ int main()
 {
     int failures = TestBatch(0, 3, 1);
     failures += TestBatch(32768, 32768, 1);
+    failures += TestBatch(32768, 32769, 2);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

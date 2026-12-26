@@ -18,7 +18,8 @@ Preserve these local changes when updating the runtime.
   bone or color timeline, the remaining channels blend from setup each frame.
   Explicit setup and additive overrides still control the entire timeline so
   scripts can supply the base pose.
-- `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors.
+- `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors
+  and caps batches at 65,536 vertices so rebased 16-bit indices cannot wrap.
 - `Json.cpp` and `SkeletonJson.cpp` report malformed data and missing versions
   as load errors. Parent lookup visits only bones that have already loaded.
 - `SkeletonBinary.cpp` keeps the original animation parsing error without reading
