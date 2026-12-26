@@ -50,14 +50,10 @@ struct GuiNodeTypeContext
     spine::SkeletonRenderer* m_SkeletonRenderer;
 };
 
-struct InternalGuiNode
+struct InternalGuiNode : SpineSceneInstance
 {
     dmhash_t            m_SpinePath;
     SpineSceneResource* m_SpineScene;
-    SpineSceneData*     m_SceneData;
-
-    spine::Skeleton*         m_SkeletonInstance;
-    spine::AnimationState*   m_AnimationStateInstance;
     dmArray<dmSpine::GuiSpineAnimationTrack> m_AnimationTracks;
     dmArray<dmScript::LuaCallbackInfo*> m_DeferredCallbacks;
     
@@ -88,9 +84,6 @@ struct InternalGuiNode
     InternalGuiNode()
     : m_SpinePath(0)
     , m_SpineScene(0)
-    , m_SceneData(0)
-    , m_SkeletonInstance(0)
-    , m_AnimationStateInstance(0)
     , m_SkinId(0)
     , m_Id(0)
     , m_CallbackInvocationDepth(0)
@@ -325,7 +318,7 @@ static void SendAnimationDone(InternalGuiNode* node, spine::AnimationState* stat
         // Only clear callback if it hasn't been replaced during callback execution
         // (user might have called gui.play_spine_anim from within the callback)
         track = GetTrackFromIndex(node, message.m_Track - 1);
-        if (track && callbackId == track->m_CallbackId)
+        if (track && track->m_AnimationInstance == entry && callbackId == track->m_CallbackId)
         {
             ClearTrackCallback(node, track);
         }
@@ -1032,8 +1025,6 @@ static void FindBones(InternalGuiNode* node)
 
 static void DestroySpineState(InternalGuiNode* node)
 {
-    SpineSceneData* scene_data = node->m_SceneData;
-
     // Clean up all track callbacks
     for (int32_t i = 0; i < node->m_AnimationTracks.Size(); i++)
     {
@@ -1044,20 +1035,8 @@ static void DestroySpineState(InternalGuiNode* node)
     node->m_IKTargets.SetSize(0);
     node->m_IKTargetPositions.SetSize(0);
 
-    if (node->m_AnimationStateInstance)
-    {
-        delete node->m_AnimationStateInstance;
-        node->m_AnimationStateInstance = 0;
-    }
-    if (node->m_SkeletonInstance)
-    {
-        delete node->m_SkeletonInstance;
-        node->m_SkeletonInstance = 0;
-    }
-
-    node->m_SceneData = 0;
+    node->ReleaseInstance();
     node->m_SpineScene = 0;
-    ReleaseSceneData(scene_data);
 }
 
 static void* GuiCreate(const dmGameSystem::CompGuiNodeContext* ctx, void* context, dmGui::HScene scene, dmGui::HNode node, uint32_t custom_type)
@@ -1562,7 +1541,9 @@ static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
     if (anyTrackPlaying)
     {
         node->m_AnimationStateInstance->update(anim_dt);
-        node->m_AnimationStateInstance->apply(*node->m_SkeletonInstance);
+        node->ApplyAnimationState();
+        if (!node->m_SkeletonInstance)
+            return;
     }
 
     // Apply custom IK target poses after animation has written its pose, but

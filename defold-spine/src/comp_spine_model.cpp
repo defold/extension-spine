@@ -640,8 +640,7 @@ namespace dmSpine
         if (!component->m_SkeletonInstance)
         {
             dmLogError("Failed to create skeleton instance");
-            ReleaseSceneData(component->m_SceneData);
-            component->m_SceneData = 0;
+            component->ReleaseInstance();
             return false;
         }
 
@@ -656,10 +655,7 @@ namespace dmSpine
         if (!component->m_AnimationStateInstance)
         {
             dmLogError("Failed to create animation state instance");
-            delete component->m_SkeletonInstance;
-            component->m_SkeletonInstance = 0;
-            ReleaseSceneData(component->m_SceneData);
-            component->m_SceneData = 0;
+            component->ReleaseInstance();
             return false;
         }
 
@@ -758,7 +754,7 @@ namespace dmSpine
             // Therefore, we need to check whether we are going to remove the same callback
             // that we are running. If not, it has already been removed.
             SpineAnimationTrack* current = GetTrackFromIndex(component, message.m_Track - 1);
-            if (current && id == current->m_CallbackId)
+            if (current && current->m_AnimationInstance == entry && id == current->m_CallbackId)
             {
                 ClearCompletionCallback(component, current);
             }
@@ -950,12 +946,7 @@ namespace dmSpine
         }
 
         ClearIKTargetBindings(component);
-        if (component->m_AnimationStateInstance)
-            delete component->m_AnimationStateInstance;
-        if (component->m_SkeletonInstance)
-            delete component->m_SkeletonInstance;
-        ReleaseSceneData(component->m_SceneData);
-        component->m_SceneData = 0;
+        component->ReleaseInstance();
         // Skeleton and AnimationState reference data in the scene resource, so
         // release an overridden scene only after destroying those instances.
         if (component->m_SpineScene)
@@ -1131,7 +1122,7 @@ namespace dmSpine
         if (component->m_UsesAdditive)
             ResetAdditiveProperties(component);
         component->m_CheckScriptValues = !component->m_ScriptValues.Empty();
-        component->m_AnimationStateInstance->apply(*component->m_SkeletonInstance);
+        component->ApplyAnimationState();
         ForgetReplacedScriptValues(component);
     }
 
@@ -1200,6 +1191,8 @@ namespace dmSpine
             // docs: http://esotericsoftware.com/spine-runtime-skeletons
             component.m_AnimationStateInstance->update(dt);
             ApplyAnimations(&component);
+            if (!component.m_SkeletonInstance)
+                continue;
 
             ApplyIKTargets(&component);
 
@@ -2350,17 +2343,7 @@ namespace dmSpine
         CaptureReloadTracks(component, track_states, entry_states);
         CaptureReloadIKTargets(component, ik_states);
 
-        // Tear down every object that stores pointers into the old generation
-        // before releasing the component's generation reference.
-        if (component->m_AnimationStateInstance)
-            delete component->m_AnimationStateInstance;
-        component->m_AnimationStateInstance = 0;
-        if (component->m_SkeletonInstance)
-            delete component->m_SkeletonInstance;
-        component->m_SkeletonInstance = 0;
-        ReleaseSceneData(component->m_SceneData);
-        component->m_SceneData = 0;
-
+        component->ReleaseInstance();
         ScheduleBoneRebuild(component);
         if (!SetupComponentFromScene(world, component, spine_scene, false, false))
         {
@@ -2600,18 +2583,7 @@ namespace dmSpine
                 SpineSceneResource* spine_scene_old_override = component->m_SpineScene;
                 ClearIKTargetBindings(component);
                 ClearAnimationTrackBindings(component);
-                if (component->m_AnimationStateInstance)
-                {
-                    delete component->m_AnimationStateInstance;
-                }
-                component->m_AnimationStateInstance = 0;
-                if (component->m_SkeletonInstance)
-                {
-                    delete component->m_SkeletonInstance;
-                }
-                component->m_SkeletonInstance = 0;
-                ReleaseSceneData(component->m_SceneData);
-                component->m_SceneData = 0;
+                component->ReleaseInstance();
                 ScheduleBoneRebuild(component);
 
                 component->m_SpineScene = spine_scene_new;

@@ -27,6 +27,7 @@
 #include <gamesys/gamesys_ddf.h>
 
 #include "res_spine_model.h"
+#include "res_spine_scene.h"
 #include <spine/Property.h>
 
 namespace spine
@@ -41,8 +42,6 @@ struct lua_State;
 
 namespace dmSpine
 {
-    struct SpineSceneData;
-
     const int32_t ALL_TRACKS = -1;
 
     struct SpineAnimationTrack {
@@ -71,15 +70,12 @@ namespace dmSpine
         float             m_Value[3]; // RGB or a single alpha / translation channel
     };
 
-    struct SpineModelComponent
+    struct SpineModelComponent : SpineSceneInstance
     {
         dmGameObject::HInstance                 m_Instance;
         dmTransform::Transform                  m_Transform;
         dmVMath::Matrix4                        m_World;
         SpineModelResource*                     m_Resource;
-        SpineSceneData*                         m_SceneData;
-        spine::Skeleton*                        m_SkeletonInstance;
-        spine::AnimationState*                  m_AnimationStateInstance;
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
         dmArray<dmScript::LuaCallbackInfo*>     m_DeferredCallbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;

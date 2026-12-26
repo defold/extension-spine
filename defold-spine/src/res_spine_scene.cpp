@@ -11,7 +11,9 @@
 #include <dmsdk/resource/resource.h>
 
 #include <spine/Animation.h>
+#include <spine/AnimationState.h>
 #include <spine/AnimationStateData.h>
+#include <spine/Skeleton.h>
 #include <spine/ConstraintData.h>
 #include <spine/IkConstraintData.h>
 #include <spine/Skin.h>
@@ -249,6 +251,43 @@ namespace dmSpine
     {
         if (data && --data->m_RefCount == 0)
             DeleteSceneData(data);
+    }
+
+    SpineSceneInstance::SpineSceneInstance()
+    : m_SceneData(0)
+    , m_SkeletonInstance(0)
+    , m_AnimationStateInstance(0)
+    , m_Applying(false)
+    {
+    }
+
+    void SpineSceneInstance::ApplyAnimationState()
+    {
+        // A Lua callback can install a new scene and play an animation on it
+        // immediately. Keep the old generation alive until its event queue drains.
+        SpineSceneInstance active = *this;
+        m_Applying = true;
+        m_AnimationStateInstance->apply(*m_SkeletonInstance);
+        m_Applying = false;
+        if (active.m_AnimationStateInstance != m_AnimationStateInstance)
+            active.ReleaseInstance();
+    }
+
+    void SpineSceneInstance::ReleaseInstance()
+    {
+        if (m_Applying)
+        {
+            // Remaining events belong to the old tracks. The stack copy in
+            // ApplyAnimationState owns their cleanup when apply() returns.
+            m_AnimationStateInstance->setListener((spine::AnimationStateListenerObject*)0);
+        }
+        else
+        {
+            delete m_AnimationStateInstance;
+            delete m_SkeletonInstance;
+            ReleaseSceneData(m_SceneData);
+        }
+        *this = SpineSceneInstance();
     }
 
     void RetainSceneAttachment(SpineSceneData* data, spine::Attachment* attachment)

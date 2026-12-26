@@ -10,6 +10,12 @@
 #include <spine/Atlas.h>
 #include <spine/SkeletonData.h>
 
+namespace spine
+{
+    class AnimationState;
+    class Skeleton;
+}
+
 namespace dmGameSystemDDF
 {
     struct SpineSceneDesc;
@@ -47,6 +53,19 @@ namespace dmSpine
         dmArray<spine::Attachment*>         m_RetainedAttachments; // detached skin attachments kept alive for live Skeleton instances
 
         SpineSceneData();
+    };
+
+    // A skeleton and its animation state share one reference to a scene generation.
+    struct SpineSceneInstance
+    {
+        SpineSceneData*        m_SceneData;
+        spine::Skeleton*       m_SkeletonInstance;
+        spine::AnimationState* m_AnimationStateInstance;
+        bool                   m_Applying;
+
+        SpineSceneInstance();
+        void ApplyAnimationState();
+        void ReleaseInstance();
     };
 
     // The resource pointer is stable across recreates. Only m_Data changes.
