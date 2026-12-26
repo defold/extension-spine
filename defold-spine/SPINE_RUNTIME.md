@@ -14,8 +14,10 @@
 Preserve these local changes when updating the runtime.
 
 - `Animation.h`, `AnimationState.h` and `AnimationState.cpp` expose keyed properties
-  and per-timeline blend sources. A track can override the source to support
-  setup blending and additive tracks over script-controlled poses.
+  and per-channel blend sources. When an earlier track keys only part of a
+  bone or color timeline, the remaining channels blend from setup each frame.
+  Explicit setup and additive overrides still control the entire timeline so
+  scripts can supply the base pose.
 - `Json.cpp` and `SkeletonJson.cpp` report malformed data and missing versions
   as load errors. Parent lookup visits only bones that have already loaded.
 - `SkeletonBinary.cpp` keeps the original animation parsing error without reading

@@ -58,9 +58,80 @@ static int TestRGBBeforeFirstKey(spine::MixFrom from, const spine::Color& expect
     return 1;
 }
 
+// A combined timeline must blend from setup on channels that have no earlier
+// writer, while keeping the lower track's contribution on the other channels.
+static int TestPartialBlend()
+{
+    using namespace spine;
+    SkeletonData data;
+    BoneData* bone = new BoneData(0, "root", 0);
+    data.getBones().add(bone);
+    bone->getSetupPose().setPosition(10, 20);
+    data.getSlots().add(new SlotData(0, "slot", *bone));
+    Skeleton skeleton(data);
+
+    Animation lower("lower"), upper("upper"), empty("empty");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 3);
+    timelines.add(x);
+    ScaleYTimeline* y = new ScaleYTimeline(1, 0, 0);
+    y->setFrame(0, 0, 2);
+    timelines.add(y);
+    RGBTimeline* rgb = new RGBTimeline(1, 0, 0);
+    rgb->setFrame(0, 0, 0, 1, 0);
+    timelines.add(rgb);
+    lower.setTimelines(timelines, bones);
+    lower.setDuration(1);
+
+    timelines.clear();
+    TranslateTimeline* xy = new TranslateTimeline(1, 0, 0);
+    xy->setFrame(0, 0, 5, 5);
+    timelines.add(xy);
+    ScaleTimeline* scale = new ScaleTimeline(1, 0, 0);
+    scale->setFrame(0, 0, 1.5f, 1.5f);
+    timelines.add(scale);
+    RGBATimeline* rgba = new RGBATimeline(1, 0, 0);
+    rgba->setFrame(0, 0, 1, 1, 1, 0.5f);
+    timelines.add(rgba);
+    upper.setTimelines(timelines, bones);
+    upper.setDuration(1);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, lower, true);
+    state.setAnimation(1, upper, true).setAlpha(0.5f);
+    BonePose& pose = skeleton.getRootBone()->getPose();
+    Color& color = skeleton.getSlots()[0]->getPose().getColor();
+    for (int frame = 0; frame < 6; ++frame)
+    {
+        state.update(0.125f);
+        state.apply(skeleton);
+        if (pose.getX() != 14 || pose.getY() != 22.5f || pose.getScaleX() != 1.25f || pose.getScaleY() != 1.75f ||
+            color.r != 0.5f || color.a != 0.75f)
+        {
+            fprintf(stderr, "Partial blend frame %d got position (%g, %g), scale (%g, %g), red %g, alpha %g\n",
+                    frame, pose.getX(), pose.getY(), pose.getScaleX(), pose.getScaleY(), color.r, color.a);
+            return 1;
+        }
+    }
+
+    // The outgoing timeline still needs a fresh base as its weight decreases.
+    state.setAnimation(1, empty, false).setMixDuration(0.5f);
+    state.update(0.25f);
+    state.apply(skeleton);
+    if (pose.getY() == 21.25f && color.a == 0.875f)
+        return 0;
+    fprintf(stderr, "Partial mix out got Y %g, alpha %g\n", pose.getY(), color.a);
+    return 1;
+}
+
 int main()
 {
-    int failures = TestScaleY(false);
+    int failures = TestPartialBlend();
+    failures += TestScaleY(false);
     failures += TestScaleY(true);
     failures += TestRGBBeforeFirstKey(spine::MixFrom_Setup, spine::Color(1, 0.5f, 0, 0.25f));
     failures += TestRGBBeforeFirstKey(spine::MixFrom_First, spine::Color(0.5f, 0.25f, 0.5f, 0.25f));

@@ -106,6 +106,12 @@ local tests = {
         check_position(model, "offset", 18, 25)
     end },
 
+    { "partial weight with only X keyed below", function(model)
+        play(model, "base_x", { track = 1 })
+        play(model, "offset_xy", { track = 2, alpha = 0.5 })
+        check_position(model, "offset", 14, 22.5)
+    end },
+
     { "two additive tracks", function(model)
         play(model, "offset_x", ADD)
         play(model, "offset_xy", add({ track = 3 }))

@@ -1092,9 +1092,10 @@ namespace dmSpine
                 spine::Array<spine::Timeline*>& timelines = entry->getAnimation().getTimelines();
                 for (size_t t = 0; t < timelines.size(); ++t)
                 {
-                    if (!timelines[t]->getPropertyIds().contains(id))
+                    int property_index = timelines[t]->getPropertyIds().indexOf(id);
+                    if (property_index < 0)
                         continue;
-                    spine::MixFrom from = entry->getTimelineMixFrom(t);
+                    spine::MixFrom from = entry->getTimelineMixFrom(t, property_index);
                     // The first owner writes setup even with zero weight or before its first key.
                     if (from == spine::MixFrom_Setup || (has_weight && (from == spine::MixFrom_First || time >= timelines[t]->getFrames()[0])))
                         return true;

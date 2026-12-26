@@ -128,7 +128,7 @@ namespace spine {
 		typedef MixFrom (*MixFromOverride)(Timeline &timeline, MixFrom from);
 		void setMixFromOverride(MixFromOverride fn) { _mixFromOverride = fn; }
 		MixFromOverride getMixFromOverride() { return _mixFromOverride; }
-		MixFrom getTimelineMixFrom(size_t index);
+		MixFrom getTimelineMixFrom(size_t index, size_t propertyIndex);
 
 		bool getReverse();
 
@@ -557,6 +557,8 @@ namespace spine {
 		static const int First = 2;
 		static const int Mode = 3;
 		static const int Hold = 4;
+		// Higher bits mark individual channels that need setup in a mixed timeline.
+		static const int SetupChannel = 8;
 
 		static const int AttachSetup = 1;
 		static const int AttachRetain = 2;

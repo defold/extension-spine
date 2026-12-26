@@ -113,8 +113,10 @@ bool TrackEntry::getAdditive() {
 	return _additive;
 }
 
-MixFrom TrackEntry::getTimelineMixFrom(size_t index) {
-	return (MixFrom) (_timelineMode[index] & AnimationState::Mode);
+MixFrom TrackEntry::getTimelineMixFrom(size_t index, size_t propertyIndex) {
+	int mode = _timelineMode[index];
+	if (propertyIndex < 3 && (mode & (AnimationState::SetupChannel << propertyIndex))) return MixFrom_Setup;
+	return (MixFrom) (mode & AnimationState::Mode);
 }
 
 void TrackEntry::setAdditive(bool inValue) {
@@ -564,6 +566,42 @@ void AnimationState::update(float delta) {
 	_queue->drain();
 }
 
+// Defold: a combined timeline can inherit only some of its channels from earlier
+// entries. Start the others at setup so partial alpha cannot feed back last frame's pose.
+static void setupChannels(Skeleton &skeleton, Timeline &timeline, int mask) {
+	Array<PropertyId> &ids = timeline.getPropertyIds();
+	for (size_t i = 0; mask; ++i, mask >>= 1) {
+		if (!(mask & 1)) continue;
+		Property type = (Property) (ids[i] >> 32);
+		unsigned int index = (unsigned int) ids[i];
+		if (type == Property_Rgb || type == Property_Alpha || type == Property_Rgb2) {
+			Slot &slot = *skeleton.getSlots()[index];
+			if (!slot.getBone().isActive()) return;
+			SlotPose &pose = slot.getPose(), &setup = slot.getData().getSetupPose();
+			if (type == Property_Alpha)
+				pose.getColor().a = setup.getColor().a;
+			else {
+				Color &color = type == Property_Rgb ? pose.getColor() : pose.getDarkColor();
+				Color &base = type == Property_Rgb ? setup.getColor() : setup.getDarkColor();
+				color.set(base.r, base.g, base.b);
+			}
+		} else {
+			Bone &bone = *skeleton.getBones()[index];
+			if (!bone.isActive()) return;
+			BonePose &pose = bone.getPose(), &setup = bone.getData().getSetupPose();
+			switch (type) {
+				case Property_X: pose.setX(setup.getX()); break;
+				case Property_Y: pose.setY(setup.getY()); break;
+				case Property_ScaleX: pose.setScaleX(setup.getScaleX()); break;
+				case Property_ScaleY: pose.setScaleY(setup.getScaleY()); break;
+				case Property_ShearX: pose.setShearX(setup.getShearX()); break;
+				case Property_ShearY: pose.setShearY(setup.getShearY()); break;
+				default: break;
+			}
+		}
+	}
+}
+
 bool AnimationState::apply(Skeleton &skeleton) {
 	if (_animationsChanged) {
 		animationsChanged();
@@ -621,7 +659,9 @@ bool AnimationState::apply(Skeleton &skeleton) {
 				Timeline *timeline = timelines[ii];
 				assert(timeline);
 
-				MixFrom mixFrom = (MixFrom) (timelineMode[ii] & Mode);
+				int mode = timelineMode[ii];
+				if (mode >= SetupChannel) setupChannels(skeleton, *timeline, mode / SetupChannel);
+				MixFrom mixFrom = (MixFrom) (mode & Mode);
 
 				if (!shortestRotation && timeline->getRTTI().isExactly(RotateTimeline::rtti))
 					applyRotateTimeline(static_cast<RotateTimeline *>(timeline), skeleton, applyTime, alpha, mixFrom, timelinesRotation, ii << 1,
@@ -998,6 +1038,7 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
 	for (size_t i = 0; i < timelineCount; i++) {
 		Timeline *timeline = timelines[i];
 		int mode = timelineMode[i];
+		if (mode >= SetupChannel) setupChannels(skeleton, *timeline, mode / SetupChannel);
 		MixFrom mixFrom = (MixFrom) (mode & Mode);
 		float alpha;
 		if ((mode & Hold) != 0) {
@@ -1203,7 +1244,8 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &ids = timeline->getPropertyIds();
 		int mixFrom = from(track, timeline, ids);
-		if (entry->_mixFromOverride) mixFrom = entry->_mixFromOverride(*timeline, (MixFrom) mixFrom);
+		// An explicit override supplies the base pose for the entire timeline.
+		if (entry->_mixFromOverride) mixFrom = entry->_mixFromOverride(*timeline, (MixFrom) (mixFrom & Mode));
 
 		if (add && timeline->getAdditive()) {
 			timelineMode[i] = mixFrom;
@@ -1227,17 +1269,20 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 }
 
 int AnimationState::from(TrackEntry *track, Timeline *timeline, Array<PropertyId> &ids) {
-	int mixFrom = Setup;
+	int mixFrom = Setup, setupMask = 0;
+	// Bone and color curves key up to three properties. Draw order folders
+	// can have arbitrarily many IDs and are never interpolated.
+	bool combined = ids.size() > 1 && ids.size() <= 3 && !timeline->getInstant();
 	for (size_t i = 0, n = ids.size(); i < n; i++) {
 		TrackEntry *owner = _propertyIDs.putMissing(ids[i], track);
-		if (owner != NULL) {
-			if (owner != track) {
-				while (++i < n) _propertyIDs.putMissing(ids[i], track);
-				return Current;
-			}
+		if (owner == NULL) {
+			if (combined) setupMask |= SetupChannel << i;
+		} else if (owner != track)
+			mixFrom = Current;
+		else if (mixFrom != Current)
 			mixFrom = First;
-		}
 	}
+	if (mixFrom == Current || (combined && mixFrom == First)) return mixFrom | setupMask;
 	if (timeline->getRTTI().isExactly(DrawOrderFolderTimeline::rtti)) {
 		TrackEntry **first = _propertyIDs.get(DrawOrderTimeline::getPropertyId());
 		if (first != NULL) return *first != track ? Current : First;
