@@ -228,3 +228,11 @@ embedded_instances {
   "  data: \"collection: \\\"/examples/bone_scene_swap_test/bone_scene_swap_test.collection\\\"\\n\"\n"
   "}\n"
 }
+embedded_instances {
+  id: "additive_drift_test_proxy"
+  data: "embedded_components {\n"
+  "  id: \"collection_proxy\"\n"
+  "  type: \"collectionproxy\"\n"
+  "  data: \"collection: \\\"/examples/additive_drift_test/additive_drift_test.collection\\\"\\n\"\n"
+  "}\n"
+}

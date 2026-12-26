@@ -58,6 +58,15 @@ namespace dmSpine
         dmVMath::Point3                         m_Position;
     };
 
+    // A pose value written by a script function, kept so that additive animations always add to the same value
+    struct ScriptValue
+    {
+        uint64_t                                m_PropertyId;   // spPropertyId
+        float*                                  m_Pose;
+        float                                   m_Value[3];
+        uint32_t                                m_Count;        // 3 for RGB, 1 for the rest
+    };
+
     struct SpineModelComponent
     {
         dmGameObject::HInstance                 m_Instance;
@@ -80,6 +89,7 @@ namespace dmSpine
 
         dmArray<dmSpine::IKTarget>              m_IKTargets;
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
+        dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
         uint32_t                                m_CallbackInvocationDepth;
         uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
@@ -89,6 +99,8 @@ namespace dmSpine
         uint8_t                                 m_AddedToUpdate : 1;
         uint8_t                                 m_ReHash : 1;
         uint8_t                                 m_RebuildBonesPending : 1;
+        uint8_t                                 m_UsesAdditive : 1;         // Has ever played an additive animation
+        uint8_t                                 m_CheckScriptValues : 1;    // The script values haven't been checked since the animations were applied
     };
 
     // For scripting
