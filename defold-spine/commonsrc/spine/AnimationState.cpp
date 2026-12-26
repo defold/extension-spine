@@ -147,6 +147,10 @@ void TrackEntry::setDelay(float inValue) {
 	if (inValue < 0) {
 		return;
 	}
+	// Delayed tracks are excluded from both property ownership and mix weights.
+	// A manual delay change can skip the expiry check in AnimationState::update.
+	if ((_delay > 0) != (inValue > 0) && _state && _state->getTrack(_trackIndex) == this)
+		_state->_animationsChanged = true;
 	_delay = inValue;
 }
 
@@ -273,7 +277,7 @@ void TrackEntry::setMixDuration(float inValue) {
 void TrackEntry::setMixDuration(float mixDuration, float delay) {
 	_mixDuration = mixDuration;
 	if (delay <= 0) delay = _previous == nullptr ? 0 : MathUtil::max(delay + _previous->getTrackComplete() - mixDuration, 0.0f);
-	this->_delay = delay;
+	setDelay(delay);
 }
 
 Interpolation &TrackEntry::getMixInterpolation() {

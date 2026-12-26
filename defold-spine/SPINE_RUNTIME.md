@@ -26,6 +26,8 @@ Preserve these local changes when updating the runtime.
   share their weight across channels. For gaps, delayed keys or additive
   offsets, the mixer links consecutive writers of each property on the
   same track when the animations change.
+  Starting or cancelling a delay on a current track rebuilds property
+  ownership and weights before the next pose, even without a time step.
   Curves with different channel weights reuse Spine's own interpolation for
   each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so

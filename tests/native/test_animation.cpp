@@ -410,6 +410,71 @@ static int TestMixProgress(bool gap)
     return 0;
 }
 
+// Delaying the current entry removes the whole track from the pose. When
+// it resumes, both its interrupted fade and the upper track's blend source
+// must be rebuilt, even if no time has passed.
+static int TestInterruptedTrackDelay(bool useMixDuration)
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation previous("previous"), empty("empty"), next("next");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 100);
+    timelines.add(x);
+    previous.setTimelines(timelines, bones);
+    x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 0);
+    timelines[0] = x;
+    next.setTimelines(timelines, bones);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    state.setAnimation(0, previous, false);
+    state.setAnimation(1, next, false).setAlpha(0);
+    state.apply(skeleton);
+    state.setAnimation(0, empty, false).setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    TrackEntry& current = state.setAnimation(0, next, false);
+    current.setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    BonePose& pose = skeleton.getRootBone()->getPose();
+    float before = pose.getX();
+    if (useMixDuration)
+    {
+        current.setMixDuration(1, 1);
+    }
+    else
+    {
+        current.setDelay(1);
+    }
+    state.apply(skeleton);
+    float delayed = pose.getX();
+    // Changing another track discards the weights of the delayed track.
+    state.setAnimation(2, empty, false);
+    state.apply(skeleton);
+    if (useMixDuration)
+    {
+        current.setMixDuration(1, 0);
+    }
+    else
+    {
+        current.setDelay(0);
+    }
+    state.apply(skeleton);
+    if (before == 37.5f && delayed == 0 && pose.getX() == before)
+        return 0;
+    fprintf(stderr, "Track delay (mix duration %d) expected X 37.5, 0, 37.5, got %g, %g, %g\n",
+            useMixDuration, before, delayed, pose.getX());
+    return 1;
+}
+
 // Global wind and gravity both target index -1. During an interruption,
 // only the wind key should consume the outgoing wind's weight. Applying
 // the same pose again must not pick up a weight from the preceding frame.
@@ -526,6 +591,8 @@ int main()
     failures += TestAdditiveConstraintInterruption(true);
     failures += TestMixProgress(false);
     failures += TestMixProgress(true);
+    failures += TestInterruptedTrackDelay(false);
+    failures += TestInterruptedTrackDelay(true);
     failures += TestGlobalPhysicsWeights();
     failures += TestDelayedTintOverride();
     failures += TestScaleY(false);
