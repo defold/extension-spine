@@ -596,7 +596,7 @@ bool AddSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id_a, dmhash
     if (!skin_a || !skin_b)
         return false;
 
-    MergeSkin(node->m_SceneData, node->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
+    MergeSkin(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
     return true;
 }
 
@@ -630,7 +630,7 @@ bool CopySkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id_a, dmhas
     if (!skin_a || !skin_b)
         return false;
 
-    MergeSkin(node->m_SceneData, node->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
+    MergeSkin(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
     return true;
 }
 
@@ -653,7 +653,7 @@ bool ClearSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id){
     if (!skin)
         return false;
 
-    ClearSkinAttachments(node->m_SceneData, node->m_SkeletonInstance, skin);
+    ClearSkinAttachments(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin);
     return true;
 }
 

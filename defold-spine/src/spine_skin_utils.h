@@ -1,7 +1,6 @@
 #pragma once
 
-#include "res_spine_scene.h"
-
+#include <spine/Array.h>
 #include <spine/Attachment.h>
 #include <spine/Skeleton.h>
 #include <spine/Skin.h>
@@ -9,9 +8,8 @@
 
 namespace dmSpine
 {
-    // Spine 4.3 skin maps own attachments, while SlotPose and attachment
-    // timelines only keep raw pointers. Keep an explicit scene-lifetime
-    // reference before removing an attachment's final skin-map reference.
+    // Clearing the last skin owner also clears matching poses on the caller.
+    // Other skeletons keep their current poses until they change them.
     static inline void DetachAttachment(spine::Skeleton* skeleton, spine::Attachment* attachment)
     {
         spine::Array<spine::Slot*>& slots = skeleton->getSlots();
@@ -36,17 +34,26 @@ namespace dmSpine
         SKIN_COPY,
     };
 
-    static inline void MergeSkin(SpineSceneData* scene_data, spine::Skeleton* skeleton, spine::Skin* dest, spine::Skin* source, SkinOperation operation)
+    // Timelines and linked meshes can still refer to displaced originals.
+    // Runtime copies are owned directly by their skins and slot poses.
+    static inline void RetainOriginal(spine::Array<spine::Attachment*>& retained, spine::Attachment* attachment)
     {
-        // Spine releases the previous attachment inside setAttachment(). Slots on
-        // this and other skeletons can still use it until their pose changes.
+        if (attachment->isSkinCopy())
+            return;
+
+        attachment->reference();
+        retained.add(attachment);
+    }
+
+    static inline void MergeSkin(spine::Array<spine::Attachment*>& retained, spine::Skeleton* skeleton, spine::Skin* dest, spine::Skin* source, SkinOperation operation)
+    {
         spine::Skin::AttachmentMap::Entries entries = source->getAttachments();
         while (entries.hasNext())
         {
             spine::Skin::AttachmentMap::Entry& entry = entries.next();
             spine::Attachment* old = dest->getAttachment(entry._slotIndex, entry._placeholder);
-            if (old && old->getRefCount() == 1 && (operation == SKIN_COPY || old != entry._attachment))
-                RetainSceneAttachment(scene_data, old);
+            if (old && old->getSkinRefCount() == 1 && (operation == SKIN_COPY || old != entry._attachment))
+                RetainOriginal(retained, old);
         }
 
         if (operation == SKIN_COPY)
@@ -58,11 +65,11 @@ namespace dmSpine
             skeleton->updateCache();
     }
 
-    static inline void ClearSkinAttachments(SpineSceneData* scene_data, spine::Skeleton* skeleton, spine::Skin* skin)
+    static inline void ClearSkinAttachments(spine::Array<spine::Attachment*>& retained, spine::Skeleton* skeleton, spine::Skin* skin)
     {
         // Restart iteration after every removal because AttachmentMap iterators
-        // are invalidated by removeAttachment. This also lets refCount identify
-        // the final skin-map reference when one attachment has multiple entries.
+        // are invalidated by removeAttachment. This also identifies
+        // the final skin reference when one attachment has multiple entries.
         while (true)
         {
             spine::Skin::AttachmentMap::Entries entries = skin->getAttachments();
@@ -73,12 +80,9 @@ namespace dmSpine
 
             spine::Skin::AttachmentMap::Entry entry = entries.next();
             spine::Attachment* attachment = entry._attachment;
-            bool final_skin_reference = attachment && attachment->getRefCount() == 1;
-            if (final_skin_reference)
+            if (attachment && attachment->getSkinRefCount() == 1)
             {
-                // Timelines and sibling skeletons can keep using their
-                // non-owning pointers until the scene data is destroyed.
-                RetainSceneAttachment(scene_data, attachment);
+                RetainOriginal(retained, attachment);
                 DetachAttachment(skeleton, attachment);
             }
 

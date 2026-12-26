@@ -38,7 +38,7 @@ using namespace spine;
 
 RTTI_IMPL_NOPARENT(Attachment)
 
-Attachment::Attachment(const String &name) : _name(name), _timelineAttachment(this), _refCount(0) {
+Attachment::Attachment(const String &name) : _name(name), _timelineAttachment(this), _refCount(0), _poseRefCount(0), _skinCopy(false) {
 	assert(_name.length() > 0);
 }
 
@@ -81,7 +81,7 @@ bool Attachment::isTimelineActive(Array<Slot *> &slots, int slotIndex, bool appl
 }
 
 int Attachment::getRefCount() {
-	return _refCount;
+	return _refCount + _poseRefCount;
 }
 
 void Attachment::reference() {

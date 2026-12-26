@@ -58,7 +58,7 @@ void Slot::setupPose() {
 	if (_data._attachmentName.isEmpty())
 		_pose.setAttachment(NULL);
 	else {
-		_pose._attachment = NULL;
+		_pose.setAttachment(NULL);
 		_pose.setAttachment(_skeleton.getAttachment(_data._index, _data._attachmentName));
 	}
 }

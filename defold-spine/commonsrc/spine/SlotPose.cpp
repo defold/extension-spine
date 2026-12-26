@@ -36,17 +36,27 @@ using namespace spine;
 SlotPose::SlotPose() : _color(1, 1, 1, 1), _darkColor(0, 0, 0, 0), _hasDarkColor(false), _attachment(nullptr), _sequenceIndex(0) {
 }
 
-SlotPose::~SlotPose() {
+SlotPose::SlotPose(const SlotPose &pose) : SlotPose() {
+	*this = pose;
 }
 
-void SlotPose::set(SlotPose &pose) {
+SlotPose &SlotPose::operator=(const SlotPose &pose) {
+	if (this == &pose) return *this;
 	_color.set(pose._color);
 	if (pose._hasDarkColor) _darkColor.set(pose._darkColor);
 	_hasDarkColor = pose._hasDarkColor;
-	_attachment = pose._attachment;
+	setAttachment(pose._attachment);
 	_sequenceIndex = pose._sequenceIndex;
-	_deform.clear();
-	_deform.addAll(pose._deform);
+	_deform = pose._deform;
+	return *this;
+}
+
+SlotPose::~SlotPose() {
+	setAttachment(NULL);
+}
+
+void SlotPose::set(SlotPose &pose) {
+	*this = pose;
 }
 
 Color &SlotPose::getColor() {
@@ -74,6 +84,13 @@ void SlotPose::setAttachment(Attachment *attachment) {
 
 	// Check if we need to clear deform based on timeline attachment.
 	if (!attachment || !_attachment || attachment->getTimelineAttachment() != _attachment->getTimelineAttachment()) _deform.clear();
+	// A skin can replace a copy while another skeleton or constrained pose
+	// still displays it. Imported originals retain their scene lifetime.
+	if (attachment && attachment->_skinCopy) ++attachment->_poseRefCount;
+	if (_attachment && _attachment->_skinCopy) {
+		--_attachment->_poseRefCount;
+		if (_attachment->getRefCount() == 0) delete _attachment;
+	}
 	_attachment = attachment;
 	_sequenceIndex = -1;
 }

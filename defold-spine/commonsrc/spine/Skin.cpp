@@ -176,10 +176,13 @@ void Skin::copySkin(Skin &other) {
 	AttachmentMap::Entries entries = other.getAttachments();
 	while (entries.hasNext()) {
 		AttachmentMap::Entry &entry = entries.next();
+		Attachment *copy;
 		if (entry._attachment->getRTTI().isExactly(MeshAttachment::rtti))
-			setAttachment(entry._slotIndex, entry._placeholder, &static_cast<MeshAttachment *>(entry._attachment)->newLinkedMesh());
+			copy = &static_cast<MeshAttachment *>(entry._attachment)->newLinkedMesh();
 		else
-			setAttachment(entry._slotIndex, entry._placeholder, &entry._attachment->copy());
+			copy = &entry._attachment->copy();
+		copy->_skinCopy = true;
+		setAttachment(entry._slotIndex, entry._placeholder, copy);
 	}
 }
 

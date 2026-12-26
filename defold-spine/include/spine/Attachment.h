@@ -40,6 +40,8 @@ namespace spine {
 
 	/// The base class for all attachments. Multiple Skeleton instances, slots, or skins can use the same attachments.
 	class SP_API Attachment : public SpineObject {
+		friend class Skin;
+		friend class SlotPose;
 		RTTI_DECL_NOPARENT
 
 	public:
@@ -66,6 +68,11 @@ namespace spine {
 
 		int getRefCount();
 
+		// Skin copies are created after loading. Only skin maps and slot
+		// poses can own them, never the imported animation timelines.
+		bool isSkinCopy() const { return _skinCopy; }
+		int getSkinRefCount() const { return _refCount; }
+
 		void reference();
 
 		void dereference();
@@ -75,6 +82,8 @@ namespace spine {
 		Attachment *_timelineAttachment;
 		Array<int> _timelineSlots;
 		int _refCount;
+		int _poseRefCount;
+		bool _skinCopy;
 	};
 }
 

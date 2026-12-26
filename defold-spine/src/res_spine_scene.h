@@ -50,7 +50,7 @@ namespace dmSpine
         dmHashTable64<uint32_t>             m_IKNameToIndex;
         dmHashTable64<const char*>          m_AttachmentHashToName; // makes it easy for us to do a reverse hash for attachments
         dmArray<char*>                      m_AttachmentNames;      // stable copies; Spine skins can remove their attachment map entries at runtime
-        dmArray<spine::Attachment*>         m_RetainedAttachments; // detached skin attachments kept alive for live Skeleton instances
+        spine::Array<spine::Attachment*>    m_RetainedAttachments; // displaced originals referenced by timelines, meshes or slot poses
 
         SpineSceneData();
     };
@@ -79,10 +79,6 @@ namespace dmSpine
     SpineSceneData* RetainSceneData(SpineSceneResource* resource);
     void RetainSceneData(SpineSceneData* data);
     void ReleaseSceneData(SpineSceneData* data);
-
-    // Keep detached attachments alive in the same generation retained by the
-    // Skeleton instance that may still reference them.
-    void RetainSceneAttachment(SpineSceneData* data, spine::Attachment* attachment);
 }
 
 #endif // DM_RES_SPINE_SCENE_H

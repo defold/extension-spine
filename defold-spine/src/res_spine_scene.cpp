@@ -214,14 +214,13 @@ namespace dmSpine
 
         // SkeletonData owns the normal attachment references. Detached
         // attachments retained by skin mutations must be released only afterward.
-        for (uint32_t i = 0; i < data->m_RetainedAttachments.Size(); ++i)
+        for (size_t i = 0; i < data->m_RetainedAttachments.size(); ++i)
         {
             spine::Attachment* attachment = data->m_RetainedAttachments[i];
             attachment->dereference();
             if (attachment->getRefCount() == 0)
                 delete attachment;
         }
-        data->m_RetainedAttachments.SetSize(0);
 
         if (data->m_AttachmentLoader)
             dmSpine::Dispose(data->m_AttachmentLoader);
@@ -288,16 +287,6 @@ namespace dmSpine
             ReleaseSceneData(m_SceneData);
         }
         *this = SpineSceneInstance();
-    }
-
-    void RetainSceneAttachment(SpineSceneData* data, spine::Attachment* attachment)
-    {
-        if (!data || !attachment)
-            return;
-        if (data->m_RetainedAttachments.Full())
-            data->m_RetainedAttachments.OffsetCapacity(8);
-        attachment->reference();
-        data->m_RetainedAttachments.Push(attachment);
     }
 
     static dmResource::Result ResourceTypeScene_Preload(const dmResource::ResourcePreloadParams* params)

@@ -65,6 +65,8 @@ namespace spine {
 
 	public:
 		SlotPose();
+		SlotPose(const SlotPose &pose);
+		SlotPose &operator=(const SlotPose &pose);
 		virtual ~SlotPose();
 
 		virtual void set(SlotPose &pose) override;

@@ -2754,7 +2754,7 @@ namespace dmSpine
         if (!FindSkin(scene_data, skin_id, &skin) || !skin)
             return false;
 
-        ClearSkinAttachments(component->m_SceneData, component->m_SkeletonInstance, skin);
+        ClearSkinAttachments(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin);
 
         return true;
     }
@@ -2768,7 +2768,7 @@ namespace dmSpine
             !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
             return false;
 
-        MergeSkin(component->m_SceneData, component->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
+        MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
 
         return true;
     }
@@ -2782,7 +2782,7 @@ namespace dmSpine
             !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
             return false;
 
-        MergeSkin(component->m_SceneData, component->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
+        MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
 
         return true;
     }

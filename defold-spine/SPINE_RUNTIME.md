@@ -25,6 +25,11 @@ Preserve these local changes when updating the runtime.
   scripts can supply the base pose.
 - `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors
   and caps batches at 65,536 vertices so rebased 16-bit indices cannot wrap.
+- `Skin.cpp`, `Attachment`, `Slot.cpp` and `SlotPose` count pose references to
+  runtime skin copies separately from skin ownership. The last skin or pose
+  releases a copy. Imported attachments can be referenced by timelines and
+  linked meshes, so the extension still retains displaced originals until
+  their scene generation unloads.
 - `Json.cpp` and `SkeletonJson.cpp` report malformed data and missing versions
   as load errors. Parent lookup visits only bones that have already loaded.
 - `SkeletonBinary.cpp` keeps the original animation parsing error without reading
