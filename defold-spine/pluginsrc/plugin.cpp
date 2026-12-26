@@ -821,7 +821,7 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
     }
     else
     {
-        dmSpine::GenerateVertexData(file->m_VertexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, 0);
+        dmSpine::GenerateVertexData(file->m_VertexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint);
     }
 
     file->m_VertexBufferVersion++;

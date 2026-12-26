@@ -1464,8 +1464,7 @@ static void GuiGetVertices(const dmGameSystem::CustomNodeCtx* nodectx, uint32_t 
     // We currently know it's xyz-uv-rgba
     dmArray<dmSpine::GuiSpineVertex>* vbdata = (dmArray<dmSpine::GuiSpineVertex>*)&vertices;
 
-    uint32_t num_vertices = dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, type_context->m_SkeletonRenderer, node->m_Transform, dmVMath::Vector4(1.0f), 0);
-    (void)num_vertices;
+    dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, type_context->m_SkeletonRenderer, node->m_Transform, dmVMath::Vector4(1.0f));
 }
 
 // IK functions for GUI spine nodes

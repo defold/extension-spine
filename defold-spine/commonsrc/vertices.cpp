@@ -65,49 +65,6 @@ static inline void DecodeColor(uint32_t color, const dmVMath::Vector4& color_tin
     a = ((color >> 24) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getW();
 }
 
-static uint32_t CalcVertexBufferSizeFromCommands(spine::RenderCommand* commands, uint32_t* out_max_triangle_count)
-{
-    uint32_t vertex_count = 0;
-    uint32_t max_triangle_count = ATTACHMENT_REGION_NUM_FLOATS;
-
-    for (spine::RenderCommand* command = commands; command; command = command->next)
-    {
-        if (!IsRenderableCommand(command))
-        {
-            continue;
-        }
-
-        vertex_count += (uint32_t) command->numIndices;
-        max_triangle_count = dmMath::Max(max_triangle_count, (uint32_t) command->numVertices * 2);
-    }
-
-    if (out_max_triangle_count)
-    {
-        *out_max_triangle_count = max_triangle_count;
-    }
-    return vertex_count;
-}
-
-uint32_t CalcVertexBufferSize(spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, uint32_t* out_max_triangle_count)
-{
-    if (!skeleton)
-    {
-        if (out_max_triangle_count)
-        {
-            *out_max_triangle_count = ATTACHMENT_REGION_NUM_FLOATS;
-        }
-        return 0;
-    }
-
-    if (skeleton_renderer)
-    {
-        return CalcVertexBufferSizeFromCommands(skeleton_renderer->render(*skeleton), out_max_triangle_count);
-    }
-
-    spine::SkeletonRenderer fallback_renderer;
-    return CalcVertexBufferSizeFromCommands(fallback_renderer.render(*skeleton), out_max_triangle_count);
-}
-
 uint32_t CalcDrawDescCount(spine::Skeleton* skeleton)
 {
     if (!skeleton)
@@ -131,12 +88,8 @@ uint32_t CalcDrawDescCount(spine::Skeleton* skeleton)
 }
 
 template <typename Vertex>
-static uint32_t GenerateVertexDataFromCommands(dmArray<Vertex>& vertex_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineDrawDesc>* draw_descs_out)
+static void GenerateVertexDataFromCommands(dmArray<Vertex>& vertex_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
-    uint32_t generated_vertex_count = CalcVertexBufferSizeFromCommands(commands, 0);
-    uint32_t vertex_start = EnsureArrayFitsNumberGeometric(vertex_buffer, generated_vertex_count);
-    uint32_t vertex_index = vertex_start;
-
     for (spine::RenderCommand* command = commands; command; command = command->next)
     {
         if (!IsRenderableCommand(command))
@@ -144,7 +97,7 @@ static uint32_t GenerateVertexDataFromCommands(dmArray<Vertex>& vertex_buffer, s
             continue;
         }
 
-        uint32_t batch_vertex_start = vertex_index;
+        uint32_t vertex_index = EnsureArrayFitsNumberGeometric(vertex_buffer, (uint32_t) command->numIndices);
         for (int32_t i = 0; i < command->numIndices; ++i)
         {
             uint32_t source_vertex = command->indices[i];
@@ -155,45 +108,35 @@ static uint32_t GenerateVertexDataFromCommands(dmArray<Vertex>& vertex_buffer, s
             DecodeColor(command->colors[source_vertex], color_tint, r, g, b, a);
             AddVertex(&vertex_buffer[vertex_index++], position.getX(), position.getY(), position.getZ(), command->uvs[source_float], command->uvs[source_float + 1], r, g, b, a, command->darkColors[source_vertex], 0.0f);
         }
-
-        if (draw_descs_out)
-        {
-            SpineDrawDesc desc = {};
-            desc.m_VertexStart = batch_vertex_start;
-            desc.m_VertexCount = (uint32_t) command->numIndices;
-            desc.m_BlendMode = (uint32_t) command->blendMode;
-            draw_descs_out->Push(desc);
-        }
     }
-
-    return vertex_index - vertex_start;
 }
 
 template <typename Vertex>
-static uint32_t GenerateVertexDataInternal(dmArray<Vertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineDrawDesc>* draw_descs_out)
+static void GenerateVertexDataInternal(dmArray<Vertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
     if (!skeleton)
     {
-        return 0;
+        return;
     }
 
     if (skeleton_renderer)
     {
-        return GenerateVertexDataFromCommands(vertex_buffer, skeleton_renderer->render(*skeleton), world, color_tint, draw_descs_out);
+        GenerateVertexDataFromCommands(vertex_buffer, skeleton_renderer->render(*skeleton), world, color_tint);
+        return;
     }
 
     spine::SkeletonRenderer fallback_renderer;
-    return GenerateVertexDataFromCommands(vertex_buffer, fallback_renderer.render(*skeleton), world, color_tint, draw_descs_out);
+    GenerateVertexDataFromCommands(vertex_buffer, fallback_renderer.render(*skeleton), world, color_tint);
 }
 
-uint32_t GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineDrawDesc>* draw_descs_out)
+void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
-    return GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint, draw_descs_out);
+    GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint);
 }
 
-uint32_t GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineDrawDesc>* draw_descs_out)
+void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
-    return GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint, draw_descs_out);
+    GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint);
 }
 
 static uint32_t GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
@@ -314,37 +257,6 @@ void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, dmAr
             bounds.maxY = dmMath::Max(y, bounds.maxY);
         }
     }
-}
-
-void MergeDrawDescs(const dmArray<SpineDrawDesc>& src, dmArray<SpineDrawDesc>& dst)
-{
-    dst.SetCapacity(src.Size());
-    dst.SetSize(src.Size());
-
-    if (src.Size() == 0)
-    {
-        return;
-    }
-
-    SpineDrawDesc* current_draw_desc = dst.Begin();
-    *current_draw_desc = src[0];
-
-    // If we are using "inherit" blending mode, we need to produce render objects based
-    // on the blend mode. If two consecutive draws have the same blend mode, we can merge them.
-    for (int i = 1; i < src.Size(); ++i)
-    {
-        if (current_draw_desc->m_BlendMode == src[i].m_BlendMode)
-        {
-            current_draw_desc->m_VertexCount += src[i].m_VertexCount;
-        }
-        else
-        {
-            current_draw_desc++;
-            *current_draw_desc = src[i];
-        }
-    }
-    uint32_t trimmed_size = current_draw_desc - dst.Begin() + 1;
-    dst.SetSize(trimmed_size);
 }
 
 void MergeIndexedDrawDescs(const dmArray<SpineIndexedDrawDesc>& src, dmArray<SpineIndexedDrawDesc>& dst)
