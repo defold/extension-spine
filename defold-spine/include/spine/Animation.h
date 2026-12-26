@@ -121,7 +121,7 @@ namespace spine {
 		/// Returns true if this animation contains a timeline with any of the specified property IDs.
 		bool hasTimeline(Array<PropertyId> &ids);
 
-		bool hasTimeline(PropertyId id) { return _timelineIds.containsKey(id); }
+		bool hasTimeline(PropertyId id) { return _timelineIndices.containsKey(id); }
 
 		/// The duration of the animation in seconds, which is usually the highest time of all frames in the timeline. The duration is
 		/// used to know when it has completed and when it should loop back to the start.
@@ -175,7 +175,7 @@ namespace spine {
 
 	protected:
 		Array<Timeline *> _timelines;
-		Map<PropertyId, bool> _timelineIds;
+		Map<PropertyId, int> _timelineIndices;
 		Array<int> _bones;
 		float _duration;
 		String _name;

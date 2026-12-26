@@ -141,7 +141,7 @@ static int TestPartialBlend(bool replaceSomeChannels)
 
 // Before a combined timeline's first key, X belongs to a lower track while
 // Y must fade from the outgoing entry on this track back to its setup pose.
-static int TestDelayedFirstKey()
+static int TestDelayedFirstKey(bool previousKeysX)
 {
     using namespace spine;
     SkeletonData data;
@@ -157,9 +157,18 @@ static int TestDelayedFirstKey()
     x->setFrame(0, 0, 3);
     timelines.add(x);
     lower.setTimelines(timelines, bones);
-    TranslateYTimeline* y = new TranslateYTimeline(1, 0, 0);
-    y->setFrame(0, 0, 5);
-    timelines[0] = y;
+    if (previousKeysX)
+    {
+        TranslateTimeline* previousXY = new TranslateTimeline(1, 0, 0);
+        previousXY->setFrame(0, 0, 9, 5);
+        timelines[0] = previousXY;
+    }
+    else
+    {
+        TranslateYTimeline* y = new TranslateYTimeline(1, 0, 0);
+        y->setFrame(0, 0, 5);
+        timelines[0] = y;
+    }
     previous.setTimelines(timelines, bones);
     TranslateTimeline* xy = new TranslateTimeline(1, 0, 0);
     xy->setFrame(0, 0.75f, 5, 5);
@@ -180,7 +189,12 @@ static int TestDelayedFirstKey()
     {
         state.update(0.125f);
         state.apply(skeleton);
-        if (pose.getX() != (frame == 5 ? 15 : 13) || pose.getY() != expectedY[frame] ||
+        // The replacement leaves X untouched before its first key. If the
+        // previous entry also animated X, it must fade to the lower track.
+        float expectedX = frame == 5 ? 15 : 13;
+        if (previousKeysX && frame < 4)
+            expectedX += 6 * (1 - 0.25f * (frame + 1));
+        if (pose.getX() != expectedX || pose.getY() != expectedY[frame] ||
             (frame == 0 && (entry.getTimelineMixFrom(0, 0) != MixFrom_Current || entry.getTimelineMixFrom(0, 1) != MixFrom_First)))
         {
             fprintf(stderr, "Delayed first key frame %d got position (%g, %g)\n", frame, pose.getX(), pose.getY());
@@ -194,7 +208,8 @@ int main()
 {
     int failures = TestPartialBlend(false);
     failures += TestPartialBlend(true);
-    failures += TestDelayedFirstKey();
+    failures += TestDelayedFirstKey(false);
+    failures += TestDelayedFirstKey(true);
     failures += TestScaleY(false);
     failures += TestScaleY(true);
     failures += TestRGBBeforeFirstKey(spine::MixFrom_Setup, spine::Color(1, 0.5f, 0, 0.25f));

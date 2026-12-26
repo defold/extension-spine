@@ -560,6 +560,7 @@ namespace spine {
 	private:
 		static const int Mode = 3;
 		static const int Hold = 4;
+		static const int DelayedHold = 8;
 
 		static const int AttachSetup = 1;
 		static const int AttachRetain = 2;
@@ -603,7 +604,7 @@ namespace spine {
 		float applyMixingFrom(TrackEntry *to, Skeleton &skeleton);
 
 		typedef TrackEntry::TimelineMix TimelineMix;
-		static float mixAlpha(const TimelineMix &mix, float alphaMix, float alphaHold);
+		static float mixAlpha(const TimelineMix &mix, TrackEntry &entry, Timeline &timeline, size_t channel, float alphaMix, float alphaHold);
 		static float applySplitTimeline(TrackEntry &entry, size_t index, Skeleton &skeleton, float time, float alphaMix, float alphaHold, bool out);
 
 		void queueEvents(TrackEntry *entry, float animationTime);

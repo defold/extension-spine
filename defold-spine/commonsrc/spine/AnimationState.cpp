@@ -565,9 +565,29 @@ void AnimationState::update(float delta) {
 	_queue->drain();
 }
 
-float AnimationState::mixAlpha(const TimelineMix &mix, float alphaMix, float alphaHold) {
+float AnimationState::mixAlpha(const TimelineMix &mix, TrackEntry &entry, Timeline &timeline, size_t channel, float alphaMix, float alphaHold) {
 	if (!(mix.mode & Hold)) return alphaMix;
-	return mix.holdMix ? alphaHold * (1 - mix.holdMix->mix()) : alphaHold;
+	TrackEntry *holdMix = mix.holdMix;
+	if (mix.mode & DelayedHold) {
+		// Current leaves the lower track untouched before the first key.
+		// A seek, loop or reverse playback can cross that key during a fade.
+		PropertyId id = timeline.getPropertyIds()[channel];
+		for (TrackEntry *next = entry._mixingTo; next && next != holdMix; next = next->_mixingTo) {
+			Animation &animation = *next->_animation;
+			// computeHold verified that each entry before holdMix keys this ID.
+			int index = *animation._timelineIndices.get(id);
+			Timeline &replacement = *animation._timelines[index];
+			float time = next->getAnimationTime();
+			if (next->_reverse) time = animation.getDuration() - time;
+			if (time >= replacement.getFrames()[0]) continue;
+			int property = replacement.getPropertyIds().indexOf(id);
+			if (next->getTimelineMixFrom(index, property) != MixFrom_Current) continue;
+			if (next == entry._mixingTo) return alphaMix;
+			holdMix = next;
+			break;
+		}
+	}
+	return holdMix ? alphaHold * (1 - holdMix->mix()) : alphaHold;
 }
 
 // A combined curve can hold one channel while fading another. Reuse the
@@ -580,7 +600,7 @@ float AnimationState::applySplitTimeline(TrackEntry &entry, size_t index, Skelet
 	float total = 0;
 	auto applyChannel = [&](size_t channel) {
 		const TimelineMix &mix = channel ? entry._timelineMix[first.extra + channel - 1] : first;
-		float alpha = mixAlpha(mix, alphaMix, alphaHold);
+		float alpha = mixAlpha(mix, entry, timeline, channel, alphaMix, alphaHold);
 		total += alpha;
 		timeline.apply(skeleton, 0, time, NULL, alpha, (MixFrom) (mix.mode & Mode), entry._additive, out, false);
 	};
@@ -1060,7 +1080,7 @@ float AnimationState::applyMixingFrom(TrackEntry *to, Skeleton &skeleton) {
 		}
 		MixFrom mixFrom = (MixFrom) (timelineMix.mode & Mode);
 		if (!drawOrder && timeline->getRTTI().isExactly(DrawOrderTimeline::rtti) && mixFrom == MixFrom_Current) continue;
-		float alpha = mixAlpha(timelineMix, alphaMix, alphaHold);
+		float alpha = mixAlpha(timelineMix, *from, *timeline, 0, alphaMix, alphaHold);
 		from->_totalAlpha += alpha;
 		if (!shortestRotation && timeline->getRTTI().isExactly(RotateTimeline::rtti)) {
 			applyRotateTimeline((RotateTimeline *) timeline, skeleton, applyTime, alpha, mixFrom, timelinesRotation, i << 1, firstFrame);
@@ -1265,11 +1285,17 @@ void AnimationState::computeHold(TrackEntry *entry, TrackEntry *track) {
 			if (to && ids.size() && !timeline->getInstant() && !(entry->_additive && timeline->getAdditive())) {
 				// Hold only until the first entry that stops replacing this property.
 				for (TrackEntry *next = to; next; next = next->_mixingTo) {
-					if ((next->_additive && timeline->getAdditive()) || !next->_animation->hasTimeline(ids[c])) {
+					int *index = next->_animation->_timelineIndices.get(ids[c]);
+					if ((next->_additive && timeline->getAdditive()) || !index) {
 						if (next != to) channel.holdMix = next;
 						break;
 					}
 					channel.mode |= Hold;
+					if (base == MixFrom_Current && next->_animation->_timelines[*index]->getFrames()[0] > 0) {
+						channel.mode |= DelayedHold;
+						// Two channels can start at different times in the replacement.
+						if (count > 1) split = true;
+					}
 				}
 			}
 			if (channel.mode != channels[0].mode || channel.holdMix != channels[0].holdMix) split = true;

@@ -41,12 +41,12 @@
 
 using namespace spine;
 
-Animation::Animation(const String &name) : _timelines(), _timelineIds(), _bones(), _duration(0), _name(name), _color(1, 1, 1, 1) {
+Animation::Animation(const String &name) : _timelines(), _timelineIndices(), _bones(), _duration(0), _name(name), _color(1, 1, 1, 1) {
 }
 
 bool Animation::hasTimeline(Array<PropertyId> &ids) {
 	for (size_t i = 0; i < ids.size(); i++) {
-		if (_timelineIds.containsKey(ids[i])) return true;
+		if (_timelineIndices.containsKey(ids[i])) return true;
 	}
 	return false;
 }
@@ -113,12 +113,12 @@ void Animation::setTimelines(Array<Timeline *> &timelines, Array<int> &bones) {
 	_bones = bones;
 
 	size_t n = timelines.size();
-	_timelineIds.clear();
+	_timelineIndices.clear();
 	for (size_t i = 0; i < n; i++) {
 		Timeline *timeline = timelines[i];
 		Array<PropertyId> &propertyIds = timeline->getPropertyIds();
 		for (size_t ii = 0; ii < propertyIds.size(); ii++) {
-			_timelineIds.put(propertyIds[ii], true);
+			_timelineIndices.put(propertyIds[ii], (int) i);
 		}
 	}
 }
