@@ -94,7 +94,13 @@ Animation &TrackEntry::getAnimation() {
 }
 
 void TrackEntry::setAnimation(Animation &animation) {
+	if (_animation == &animation) return;
 	_animation = &animation;
+	// Both rotation directions and blend weights depend on the clip's
+	// timeline layout, even when the replacement has the same timeline count.
+	resetRotationDirections();
+	if (_state && (_mixingTo || _state->getTrack(_trackIndex) == this))
+		_state->_animationsChanged = true;
 }
 
 TrackEntry *TrackEntry::getPrevious() {

@@ -492,6 +492,70 @@ static void KeyTranslation(spine::Animation& animation, float value, spine::Tran
     animation.setDuration(1);
 }
 
+// Swapping a clip mid-fade can change the number of channels even when
+// the timeline count stays the same. Both sides must use the new layout.
+static int TestSwapDuringFade(bool tint)
+{
+    using namespace spine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    SlotData* slot = new SlotData(0, "slot", *data.getBones()[0]);
+    slot->getSetupPose().setHasDarkColor(true);
+    data.getSlots().add(slot);
+    Skeleton skeleton(data);
+    Animation previous("previous"), combined("combined"), replacement("replacement");
+    KeyTranslation(previous, 100, 0, false);
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 0);
+    KeyTranslation(combined, 0, x, false);
+
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    if (tint)
+    {
+        RGBA2Timeline* color = new RGBA2Timeline(1, 0, 0);
+        color->setFrame(0, 0, 1, 1, 1, 0.75f, 0.5f, 0.5f, 0.5f);
+        timelines.add(color);
+    }
+    else
+    {
+        TranslateYTimeline* y = new TranslateYTimeline(1, 0, 0);
+        y->setFrame(0, 0, 0);
+        timelines.add(y);
+    }
+    x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, 0);
+    timelines.add(x);
+    replacement.setTimelines(timelines, bones);
+    replacement.setDuration(1);
+
+    AnimationStateData state_data(data);
+    AnimationState state(state_data);
+    TrackEntry& outgoing = state.setAnimation(0, previous, false);
+    state.apply(skeleton);
+    TrackEntry& incoming = state.setAnimation(0, combined, false);
+    incoming.setMixDuration(1);
+    state.update(0.25f);
+    state.apply(skeleton);
+    incoming.setAnimation(replacement);
+    state.apply(skeleton);
+    BonePose& pose = skeleton.getRootBone()->getPose();
+    float alpha = skeleton.getSlots()[0]->getPose().getColor().a;
+    if (pose.getX() != 75 || pose.getY() != 75 || alpha != (tint ? 0.9375f : 1))
+    {
+        fprintf(stderr, "Incoming swap (tint %d) expected XY (75, 75), got (%g, %g), alpha %g\n", tint, pose.getX(), pose.getY(), alpha);
+        return 1;
+    }
+
+    outgoing.setAnimation(combined);
+    state.apply(skeleton);
+    if (pose.getX() == 0 && pose.getY() == 0)
+        return 0;
+    fprintf(stderr, "Outgoing swap expected XY (0, 0), got (%g, %g)\n", pose.getX(), pose.getY());
+    return 1;
+}
+
 // Translate and TranslateX both write X. Both timelines still apply, but
 // the transition must consume the X weight only once, just as it does for Y.
 static int TestOverlappingTimelines(bool overlapOutgoing)
@@ -696,6 +760,8 @@ int main()
     failures += TestMixProgress(true);
     failures += TestInterruptedTrackDelay(false);
     failures += TestInterruptedTrackDelay(true);
+    failures += TestSwapDuringFade(false);
+    failures += TestSwapDuringFade(true);
     failures += TestOverlappingTimelines(false);
     failures += TestOverlappingTimelines(true);
     failures += TestDelayedOverlap(false, false);

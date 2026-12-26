@@ -31,6 +31,8 @@ Preserve these local changes when updating the runtime.
   timeline for that property has a delayed first key.
   Starting or cancelling a delay on a current track rebuilds property
   ownership and weights before the next pose, even without a time step.
+  Replacing the animation on a current or outgoing entry also rebuilds
+  the mix and clears the old timeline's rotation directions.
   Curves with different channel weights reuse Spine's own interpolation for
   each channel. Ordinary curves are still evaluated once.
   Explicit setup and additive overrides still control the entire timeline so
