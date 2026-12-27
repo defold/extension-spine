@@ -27,6 +27,7 @@
 #include <gamesys/gamesys_ddf.h>
 
 #include "res_spine_model.h"
+#include "spine_skin.h"
 
 struct spAnimationState;
 struct spBone;
@@ -80,6 +81,7 @@ namespace dmSpine
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
+        dmSpine::WornSkin                       m_Skin;
         /// Node instances corresponding to the bones
         dmArray<dmGameObject::HInstance>        m_BoneInstances;
         dmArray<dmhash_t>                        m_BoneInstanceIds;
@@ -115,8 +117,8 @@ namespace dmSpine
     bool CompSpineModelAddSkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b);
     bool CompSpineModelClearSkin(SpineModelComponent* component, dmhash_t skin_id);
     bool CompSpineModelCopySkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b);
-    bool CompSpineModelCreateSkin(SpineModelComponent* component, const char* skin_name);
-    bool CompSpineModelSetSkin(SpineModelComponent* component, dmhash_t skin_id);
+    // See SetSkin() in spine_skin.h
+    bool CompSpineModelSetSkin(SpineModelComponent* component, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing);
 
     bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id, Vectormath::Aos::Vector4* color);
     bool CompSpineModelSetAttachment(SpineModelComponent* component, dmhash_t slot_id, dmhash_t attachment_id);

@@ -160,6 +160,8 @@
   - name: set_skin
     type: function
     desc: Sets the spine skin on a spine model.
+          To combine skins, pass a list of them. If several skins have an attachment for the same place in a slot,
+          the last one in the list is used. The skins in the list aren't changed.
 
     parameters:
       - name: url
@@ -167,8 +169,18 @@
         desc: The Spine model to query
 
       - name: skin
-        type: string|hash
-        desc: Id of the corresponding skin
+        type: string|hash|table
+        desc: Id of the corresponding skin, or a list of ids. An empty list or nil sets the default skin.
+
+    examples:
+      - desc: |-
+          Combine several skins
+
+          ```lua
+          function init(self)
+            spine.set_skin("#spinemodel", { "monster_body", "monster_head", "hat" })
+          end
+          ```
 
 
 #*****************************************************************************************************
@@ -176,7 +188,9 @@
   - name: add_skin
     type: function
     desc: Adds one spine skin on a spine model to another on the same model.
-          Skins are shared by everything using the same spine scene.
+          This changes the skin for everything using the same spine scene.
+          Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+          To combine skins for a single model, pass a list of skins to spine.set_skin.
 
     parameters:
       - name: url
@@ -196,7 +210,9 @@
   - name: copy_skin
     type: function
     desc: Copies one spine skin on a spine model to another on the same model.
-          Skins are shared by everything using the same spine scene.
+          This changes the skin for everything using the same spine scene.
+          Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+          To combine skins for a single model, pass a list of skins to spine.set_skin.
 
     parameters:
       - name: url
@@ -213,26 +229,11 @@
 
 #*****************************************************************************************************
 
-  - name: create_skin
-    type: function
-    desc: Creates an empty skin.
-          Skins are shared by everything using the same spine scene. Errors if the skin already exists.
-
-    parameters:
-      - name: url
-        type: string|hash|url
-        desc: The Spine model
-
-      - name: skin
-        type: string
-        desc: Name of the new skin
-
-#*****************************************************************************************************
-
   - name: clear_skin
     type: function
     desc: Clear all attachments and constraints from a skin on a spine model
-          Skins are shared by everything using the same spine scene.
+          This changes the skin for everything using the same spine scene.
+          Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
 
     parameters:
       - name: url
