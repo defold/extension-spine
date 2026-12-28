@@ -2,21 +2,23 @@
 #define DM_SPINE_SKIN_H
 
 #include <stdint.h>
-#include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/hash.h>
 
 struct spSkeleton;
-struct spSkin;
 
 namespace dmSpine
 {
     struct SpineSceneResource;
 
+    // A skin put together from two or more skins, and the names it was set from
+    struct ComposedSkin;
+
     // The skin a skeleton instance wears. All zeros is the default skin.
+    // Every instance has one, so what only composed skins need is allocated separately.
     struct WornSkin
     {
-        dmArray<dmhash_t>   m_SkinIds;      // The names the skin was set from. Empty for the default skin
-        spSkin*             m_Composed;     // Owned by the instance. 0 unless the skin was set from two or more names
+        dmhash_t        m_SkinId;       // 0 for the default skin, and for composed skins
+        ComposedSkin*   m_Composed;     // Owned by the instance. 0 unless the skin was set from two or more names
     };
 
     // Sets the skin from a list of names, where later skins win. No names, 0 and the empty name mean the default skin.

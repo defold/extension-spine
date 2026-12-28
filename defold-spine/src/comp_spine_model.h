@@ -70,9 +70,9 @@ namespace dmSpine
 
     struct SpineModelComponent
     {
-        dmGameObject::HInstance                 m_Instance;
         dmTransform::Transform                  m_Transform;
         dmVMath::Matrix4                        m_World;
+        dmGameObject::HInstance                 m_Instance;     // After the 16 byte aligned members, to avoid padding
         SpineModelResource*                     m_Resource;
         spSkeleton*                             m_SkeletonInstance;
         spAnimationState*                       m_AnimationStateInstance;
