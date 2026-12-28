@@ -4,3 +4,25 @@ platforms:
     common:
         context:
             symbols: ["ResourceTypeSpineModelExt", "ResourceTypeSpineSceneExt", "ResourceTypeSpineJsonExt", "ResourceTypeSpineSkelExt", "ComponentTypeSpineModelExt","ComponentTypeGuiNodeSpineModelExt"]
+    osx:
+        context:
+            flags: ["-flto"]
+            linkFlags: ["-flto", "-Wl,-object_path_lto,spine_lto"]
+            cxxLinkShFlags: ["-flto"]
+    ios:
+        context:
+            flags: ["-flto"]
+            linkFlags: ["-flto", "-Wl,-object_path_lto,spine_lto"]
+    linux:
+        context:
+            flags: ["-flto"]
+            linkFlags: ["-flto"]
+            cxxLinkShFlags: ["-flto"]
+    android:
+        context:
+            flags: ["-flto"]
+            linkFlags: ["-flto"]
+    web:
+        context:
+            flags: ["-flto"]
+            linkFlags: ["-flto"]
