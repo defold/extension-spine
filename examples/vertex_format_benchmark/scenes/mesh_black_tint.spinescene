@@ -1,0 +1,2 @@
+spine_json: "/examples/vertex_format_benchmark/scenes/mesh_black_tint.spinejson"
+atlas: "/assets/coins/coin.atlas"

@@ -220,6 +220,8 @@ A spine model also has a number of different properties that can be manipulated 
 `tint`
 : The color tint of the spine model (`vector4`). The vector4 is used to represent the tint with x, y, z, and w corresponding to the red, green, blue and alpha tint.
 
+Slot, skeleton and attachment colors have 8 bits per channel, and values outside 0 to 1 are clamped. This doesn't apply to `tint`.
+
 
 ### The bone hierarchy
 
