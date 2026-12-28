@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run the extension-spine example suite through Automation Bridge.
 
-The validator intentionally uses the project-owned Python wrapper and the
-Defold editor HTTP API.  It performs a clean build by default, switches examples
+The validator uses the Automation Bridge Python wrapper and the Defold
+editor HTTP API. It performs a clean build by default, switches examples
 through semantic application commands, exercises shared GO/GUI skin ownership,
 and writes an incremental JSON report plus atomic screenshots for every example.
 """
@@ -13,6 +13,7 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import importlib
 import json
 from pathlib import Path
 import re
@@ -24,7 +25,6 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-WRAPPER_ROOT = PROJECT_ROOT / "automation-bridge-python"
 NAVIGATION_STATE = "extension_spine.examples"
 LOAD_EXAMPLE_COMMAND = "extension_spine.load_example"
 EXERCISE_CURRENT_COMMAND = "extension_spine.exercise_current"
@@ -34,8 +34,9 @@ REQUIRED_CAPABILITIES = (
     "runtime.lifecycle",
     "diagnostics.metadata",
     "scene",
-    "nodes",
-    "node",
+    "scene.pagination",
+    "elements",
+    "element",
     "screen",
     "screen.resize",
     "coordinates.convert",
@@ -110,6 +111,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         type=Path,
         default=PROJECT_ROOT,
         help="Defold project root (default: repository root).",
+    )
+    parser.add_argument(
+        "--wrapper-root",
+        type=Path,
+        help="Directory containing automation_bridge. Defaults to the project wrapper, then the Python environment.",
     )
     parser.add_argument(
         "--output",
@@ -364,7 +370,7 @@ def _walk_scene_nodes(root: Any) -> Iterable[Mapping[str, Any]]:
 
 
 def scene_summary(game: Any) -> dict[str, Any]:
-    metadata = game.request("GET", "/nodes", params={"limit": 0})
+    page = game.elements_page(limit=1, include="basic")
     scene = game.scene(include="basic")
     type_counts: Counter[str] = Counter()
     kind_counts: Counter[str] = Counter()
@@ -377,9 +383,8 @@ def scene_summary(game: Any) -> dict[str, Any]:
             kind_counts[str(node_kind)] += 1
 
     representative = None
-    first_page = game.elements(limit=1, include="basic")
-    if first_page:
-        detail = game.element_by_id(first_page[0].id, include="basic")
+    if page.elements:
+        detail = game.element_by_id(page.elements[0].id, include="basic")
         representative = {
             key: detail.raw.get(key)
             for key in ("id", "name", "type", "kind", "path", "text", "visible", "enabled")
@@ -389,9 +394,9 @@ def scene_summary(game: Any) -> dict[str, Any]:
         "count": scene.get("count"),
         "scene_sequence": scene.get("scene_sequence"),
         "engine_frame": scene.get("engine_frame"),
-        "matched": metadata.get("matched"),
-        "total": metadata.get("total"),
-        "active_collections": json_safe(metadata.get("active_collections", ())),
+        "matched": page.matched,
+        "total": page.total,
+        "active_collections": json_safe(page.raw.get("active_collections", ())),
         "type_counts": dict(sorted(type_counts.items())),
         "kind_counts": dict(sorted(kind_counts.items())),
         "representative_node": representative,
@@ -712,6 +717,23 @@ def validate_example(
     return result
 
 
+def load_editor(project_root: Path, wrapper_root: Optional[Path]) -> Any:
+    root = wrapper_root.expanduser().resolve() if wrapper_root else project_root / "automation-bridge-python"
+    if (root / "automation_bridge" / "editor.py").is_file():
+        sys.path.insert(0, str(root))
+    elif wrapper_root:
+        raise FileNotFoundError(f"--wrapper-root must contain automation_bridge/editor.py: {root}")
+    try:
+        return importlib.import_module("automation_bridge.editor")
+    except ModuleNotFoundError as error:
+        if error.name not in ("automation_bridge", "automation_bridge.editor"):
+            raise
+        raise ModuleNotFoundError(
+            "Automation Bridge is missing. See 'Validating the examples' in README.md "
+            "for the native dependency and Python wrapper, or pass --wrapper-root."
+        ) from error
+
+
 def run(args: argparse.Namespace) -> int:
     project_root = args.project.expanduser().resolve()
     output = args.output.expanduser().resolve()
@@ -735,12 +757,7 @@ def run(args: argparse.Namespace) -> int:
     console_before: list[str] = []
     all_runtime_logs: list[str] = []
     try:
-        wrapper_root = project_root / "automation-bridge-python"
-        if not wrapper_root.is_dir():
-            raise FileNotFoundError(f"Automation Bridge Python wrapper is missing: {wrapper_root}")
-        sys.path.insert(0, str(wrapper_root))
-        from automation_bridge import editor
-
+        editor = load_editor(project_root, args.wrapper_root)
         project = editor.open_project(
             project_root,
             start_if_needed=not args.no_start_editor,

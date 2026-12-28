@@ -11,6 +11,34 @@ Defold [native extension](https://www.defold.com/manuals/extensions/) for intera
 ## Pull requests
 We happily accept [pull requests](https://github.com/defold/extension-spine/compare) that solve [reported issues](https://github.com/defold/extension-spine/issues).
 
+## Validating the examples
+
+The optional [Automation Bridge](https://github.com/defold/extension-automation-bridge/tree/2.7.0)
+validator runs the examples in a desktop debug build. It needs both the
+native extension and the matching Python wrapper.
+
+1. Add the following line under `[project]` in the example project's
+   `game.project` and run **Project → Fetch Libraries** in Defold.
+   The example project already enables `[automation_bridge] application_api = 1`.
+
+   ```ini
+   dependencies#1 = https://github.com/defold/extension-automation-bridge/archive/refs/tags/2.7.0.zip
+   ```
+
+2. From the repository root, run the validator with the wrapper from the
+   same release. For example, with a sibling checkout at tag `2.7.0`, run
+
+   ```sh
+   python3 scripts/validate_spine_automation.py --wrapper-root ../extension-automation-bridge/automation_bridge/automation-bridge-python
+   ```
+
+   You can omit `--wrapper-root` if you copied the wrapper to
+   `automation-bridge-python/` in this project or installed it in your Python
+   environment. The project copy takes precedence. Reports and screenshots
+   go to `build/automation-results/`.
+
+3. Remove the optional dependency and fetch libraries again when finished.
+
 ## Updating the Spine runtime version
 
 Re-export JSON and binary skeletons with Spine 4.3. The 4.3 runtime rejects 4.2 exports.
