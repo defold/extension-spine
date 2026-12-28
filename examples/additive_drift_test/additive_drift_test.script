@@ -4,6 +4,7 @@
 --   "offset"     a bone with setup position (10, 20)
 --   "ik_target"  the target of the "ik" constraint, with setup position (10, 0)
 --   "arm"        the bone moved by the "ik" constraint, 10 long
+--   "partial_arm" follows the same target with a constant 25% IK mix
 --   "tint"       a slot with setup alpha 1
 -- The animations key constant values, so the pose must be the same every frame.
 
@@ -156,6 +157,22 @@ local tests = {
         check_position(model, "offset", 15, 20)
         spine.cancel(model.url)
         check_position(model, "offset", 15, 20)
+    end },
+
+    { "scripted IK targets preserve the authored mix", function(model)
+        local arm = spine.get_go(model.url, "partial_arm")
+        local function check_mix(angle, description)
+            wait_frame()
+            local direction = vmath.rotate(go.get_rotation(arm), vmath.vector3(1, 0, 0))
+            check_near(direction.x, math.cos(angle * 0.25), description)
+        end
+        spine.set_ik_target_position(model.url, "partial", model.position + vmath.vector3(0, 10, 0))
+        check_mix(math.pi / 2, "position target")
+        -- The offset bone is at (10, 20) in model space.
+        spine.set_ik_target(model.url, "partial", spine.get_go(model.url, "offset"))
+        check_mix(math.atan(2), "game object target")
+        spine.reset_ik_target(model.url, "partial")
+        check_mix(math.atan(2), "released target")
     end },
 
     { "static IK position set before the additive animation", function(model)

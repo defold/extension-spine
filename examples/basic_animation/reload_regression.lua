@@ -132,8 +132,106 @@ local function test_first_events(url)
 	end)
 end
 
+-- Reload from the last model to finish. The other model has already updated
+-- and must keep its IK pose until the next late update.
+local function test_live_ik_pose(url, done)
+	local models = { url, "#spinemodel1" }
+	local completed = 0
+	local function on_done(self, id)
+		if id ~= hash("spine_animation_done") then return end
+		completed = completed + 1
+		if completed < #models then return end
+		local before = {}
+		for i, model in ipairs(models) do
+			before[i] = go.get_position(spine.get_go(model, "crosshair"))
+		end
+		resource.set(scene, resource.load(scene))
+		-- Post-update creates the new bone objects from the restored pose.
+		timer.delay(0, false, function()
+			for i, model in ipairs(models) do
+				local after = go.get_position(spine.get_go(model, "crosshair"))
+				assert(vmath.length(after - before[i]) < 0.001, "IK target jumped on reload for " .. model)
+				spine.reset_ik_target(model, "aim-ik")
+			end
+			print("Model IK pose restored during reload passed")
+			done()
+		end)
+	end
+	for _, model in ipairs(models) do
+		spine.cancel(model)
+		spine.play_anim(model, "aim", go.PLAYBACK_LOOP_FORWARD, { playback_rate = 0 })
+		-- The last model's callback runs before its bone objects update.
+		-- Follow a stationary game object so mouse input cannot change the expected pose.
+		spine.set_ik_target(model, "aim-ik", "label")
+	end
+	timer.delay(0, false, function()
+		for _, model in ipairs(models) do
+			spine.play_anim(model, "shoot", go.PLAYBACK_ONCE_FORWARD, { track = 2, offset = 1, playback_rate = 0 }, on_done)
+		end
+	end)
+end
+
+local function test_ik_reload(url, shared_reload, done)
+	local other = "#spinemodel1"
+	local bone = spine.get_go(other, "gun-tip")
+	spine.set_ik_target(url, "aim-ik", bone)
+	if shared_reload then
+		-- An ordinary target must survive the shared scene reload.
+		spine.set_ik_target(other, "aim-ik", "ik-target")
+		resource.set(scene, resource.load(scene))
+	else
+		-- Rebuild just the bone owner, without notifying the follower.
+		go.set(other, "spine_scene", go.get(other, "spine_scene"))
+	end
+
+	-- Wait for deletion and one update of the following model.
+	timer.delay(0, true, function(self, handle)
+		if go.exists(bone) then return end
+		timer.cancel(handle)
+		timer.delay(0, false, function()
+			assert(not pcall(spine.reset_ik_target, url, "aim-ik"), "IK still follows a deleted bone")
+			if shared_reload then spine.reset_ik_target(other, "aim-ik") end
+			done()
+		end)
+	end)
+end
+
+-- Removing an obsolete target must not change which object the constraint follows.
+local function test_ik_retarget(url, done)
+	local other = "#spinemodel1"
+	local bone = spine.get_go(other, "gun-tip")
+	spine.cancel(url)
+	spine.play_anim(url, "aim", go.PLAYBACK_LOOP_FORWARD, { playback_rate = 0 })
+	spine.set_ik_target(url, "aim-ik", bone)
+	spine.set_ik_target(url, "aim-ik", "go")
+	spine.set_ik_target(url, "aim-ik", "label")
+	timer.delay(0, false, function()
+		local crosshair = spine.get_go(url, "crosshair")
+		local before = go.get_position(crosshair)
+		go.set(other, "spine_scene", go.get(other, "spine_scene"))
+		timer.delay(0, true, function(self, handle)
+			if go.exists(bone) then return end
+			timer.cancel(handle)
+			timer.delay(0, false, function()
+				assert(vmath.length(go.get_position(crosshair) - before) < 0.001, "Obsolete IK target replaced the latest target")
+				spine.reset_ik_target(url, "aim-ik")
+				assert(not pcall(spine.reset_ik_target, url, "aim-ik"), "One reset left a duplicate IK binding")
+				done()
+			end)
+		end)
+	end)
+end
+
 function M.test_model(url)
-	test_first_events(url)
+	spine.reset_ik_target(url, "aim-ik")
+	test_ik_reload(url, true, function()
+		test_ik_reload(url, false, function()
+			test_ik_retarget(url, function()
+				print("Cross-model IK reload passed")
+				test_live_ik_pose(url, function() test_first_events(url) end)
+			end)
+		end)
+	end)
 end
 
 -- Hold the hip away from setup pose, then reload during the next track's

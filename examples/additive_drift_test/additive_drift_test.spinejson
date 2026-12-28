@@ -25,6 +25,11 @@
    "name": "arm",
    "parent": "root",
    "length": 10
+  },
+  {
+   "name": "partial_arm",
+   "parent": "root",
+   "length": 10
   }
  ],
  "slots": [
@@ -42,6 +47,15 @@
     "arm"
    ],
    "target": "ik_target"
+  },
+  {
+   "type": "ik",
+   "name": "partial",
+   "bones": [
+    "partial_arm"
+   ],
+   "target": "ik_target",
+   "mix": 0.25
   }
  ],
  "skins": [

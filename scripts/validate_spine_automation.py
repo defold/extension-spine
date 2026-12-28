@@ -93,8 +93,8 @@ EXAMPLES = (
     Example(14, "Tank Black Tint", "tank_black_tint_proxy", 1),
     Example(15, "Swap Spine Scenes", "swap_spinescene_proxy", 3, observe_seconds=4.25, exercise="swap"),
     Example(16, "Bone Scene Swap Test", "bone_scene_swap_test_proxy", 0, label_contains="PASS: all issue #300 regression checks"),
-    # 27 test models, seven tint pairs and the IK target created on the third update.
-    Example(17, "Additive Drift Test", "additive_drift_test_proxy", 42, label_contains="PASS: all Spine issue #325 regression tests"),
+    # 28 test models, seven tint pairs and the IK target created on the third update.
+    Example(17, "Additive Drift Test", "additive_drift_test_proxy", 43, label_contains="PASS: all Spine issue #325 regression tests"),
     Example(18, "Instances", "instances", 6),
     Example(19, "Bones", "bones", 2, observe_seconds=1.1, exercise="bones"),
     Example(20, "Performance Test", "performance_test_proxy", 1800, label_contains="Spineboy models: 1800", observe_seconds=0.4),
@@ -471,6 +471,8 @@ def exercise_basic(game: Any, log_start: int, timeout: float) -> dict[str, Any]:
         "GUI callback",
         "GO animation cancelled on track 1",
         "GUI animation cancelled on track 1",
+        "Cross-model IK reload passed",
+        "Model IK pose restored during reload passed",
         "Model first events after reload passed",
         "GO and GUI pending reload events passed",
         "GO and GUI completion cleanup passed",

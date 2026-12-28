@@ -889,7 +889,7 @@ namespace dmSpine
         dmhash_t ik_constraint_id = dmScript::CheckHashOrString(L, 2);
         Vectormath::Aos::Vector3* position = dmScript::CheckVector3(L, 3);
 
-        if (!CompSpineModelSetIKTargetPosition(component, ik_constraint_id, 1.0f, (Point3)*position))
+        if (!CompSpineModelSetIKTargetPosition(component, ik_constraint_id, (Point3)*position))
         {
             return DM_LUA_ERROR("the IK constraint target '%s' could not be found", dmHashReverseSafe64(ik_constraint_id));
         }
@@ -941,7 +941,7 @@ namespace dmSpine
         // if (target_instance == 0)
         //     return luaL_error(L, "Could not find any instance with id '%s'.", dmHashReverseSafe64(target.m_Path));
 
-        if (!CompSpineModelSetIKTargetInstance(component, ik_constraint_id, 1.0f, target.m_Path))
+        if (!CompSpineModelSetIKTargetInstance(component, ik_constraint_id, target.m_Path))
         {
             char str[128];
             return DM_LUA_ERROR("the IK constraint target '%s' could not be found", dmScript::GetStringFromHashOrString(L, 2, str, sizeof(str)));

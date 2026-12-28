@@ -60,7 +60,7 @@ namespace dmSpine
     {
         dmhash_t                                m_ConstraintHash;
         spine::IkConstraint*                    m_Constraint;
-        dmGameObject::HInstance                 m_Target;
+        dmhash_t                                m_TargetId;
         dmVMath::Point3                         m_Position;
     };
 
@@ -109,8 +109,8 @@ namespace dmSpine
 
     bool CompSpineModelResetConstant(SpineModelComponent* component, dmGameSystemDDF::ResetConstant* message);
 
-    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, float mix, dmhash_t instance_id);
-    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, float mix, Vectormath::Aos::Point3 position);
+    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, dmhash_t instance_id);
+    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, Vectormath::Aos::Point3 position);
     bool CompSpineModelResetIKTarget(SpineModelComponent* component, dmhash_t constraint_id);
 
     bool CompSpineModelAddSkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b);
