@@ -11,6 +11,7 @@
 #include <gamesys/gamesys_ddf.h>
 
 #include "script_spine_gui.h"
+#include "script_spine.h"
 #include "gui_node_spine.h"
 
 // #include "spine_ddf.h"
@@ -358,6 +359,9 @@ namespace dmSpine
     /*# adds a skin to a skin
      * Adds one spine skin on a spine node to another spine skin on the same node.
      * This adds attachments and constraints from one skin to another.
+     * This changes the skin for everything using the same spine scene.
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments. To combine skins for a single node,
+     * pass a list of skins to [ref:gui.set_spine_skin].
      *
      * This function call does alter the recieving skin in runtime. A skin
      * that has had another skin added will have both sets of attachments.
@@ -393,6 +397,9 @@ namespace dmSpine
     /*# copies a skin to another skin
      * Copies one spine skin on a spine node to another spine skin on the same node.
      * This copies attachments and constraints from one skin to another.
+     * This changes the skin for everything using the same spine scene.
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments. To combine skins for a single node,
+     * pass a list of skins to [ref:gui.set_spine_skin].
      * This function call does alter the recieving skin in runtime.
      * Copying a skin to another, setting the model to another skin
      * and then back to the skin that recieved the copied skin
@@ -426,6 +433,8 @@ namespace dmSpine
 
     /*# clears a skin
      * Clears all attachments and constraints from a skin on a gui spine node
+     * This changes the skin for everything using the same spine scene.
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments.
      *
      * This function call does alter the recieving skin in runtime.
      * Clearing a skin, setting the model to another skin
@@ -459,9 +468,12 @@ namespace dmSpine
     /*# sets the spine skin
      * Sets the spine skin on a spine node.
      *
+     * To combine skins, pass a list of them. If several skins have an attachment for the same
+     * place in a slot, the last one in the list is used. The skins in the list aren't changed.
+     *
      * @name gui.set_spine_skin
      * @param node [type:node] node to set the spine skin on
-     * @param spine_skin [type:string|hash] spine skin id
+     * @param spine_skin [type:string|hash|table] spine skin id, or a list of spine skin ids. An empty list sets the default skin.
      * @examples
      *
      * Change skin of a Spine node
@@ -471,10 +483,18 @@ namespace dmSpine
      *   gui.set_spine_skin(gui.get_node("spine_node"), "monster")
      * end
      * ```
+     *
+     * Combine several skins
+     *
+     * ```lua
+     * function init(self)
+     *   gui.set_spine_skin(gui.get_node("spine_node"), { "monster_body", "monster_head", "hat" })
+     * end
+     * ```
      */
     static int SetSpineSkin(lua_State* L)
     {
-        //int top = lua_gettop(L);
+        int top = lua_gettop(L);
         DM_LUA_STACK_CHECK(L, 0);
 
         dmGui::HScene scene = dmGui::LuaCheckScene(L);
@@ -482,19 +502,16 @@ namespace dmSpine
 
         VERIFY_SPINE_NODE(scene, node);
 
-        dmhash_t skin_id = dmScript::CheckHashOrString(L, 2);
+        dmhash_t skin_id;
+        uint32_t count;
+        const dmhash_t* skin_ids = CheckSkinIds(L, 2, &skin_id, &count);
 
-        // if (top > 2) {
-        //     dmhash_t slot_id = dmScript::CheckHashOrString(L, 3);
-        //     if (RESULT_OK != dmGui::SetNodeSpineSkinSlot(scene, node, skin_id, slot_id)) {
-        //         return luaL_error(L, "failed to set spine skin ('%s') slot '%s' for gui node", dmHashReverseSafe64(skin_id), dmHashReverseSafe64(slot_id));
-        //     }
-        // } else
+        dmhash_t missing = 0;
+        bool result = dmSpine::SetSkin(scene, node, skin_ids, count, &missing);
+        lua_settop(L, top);
+        if (!result)
         {
-            bool result = dmSpine::SetSkin(scene, node, skin_id);
-            if (!result) {
-                return DM_LUA_ERROR("Failed to set skin '%s' for spine node", dmHashReverseSafe64(skin_id));
-            }
+            return DM_LUA_ERROR("Failed to set skin '%s' for spine node", dmHashReverseSafe64(missing));
         }
         return 0;
     }
@@ -504,19 +521,31 @@ namespace dmSpine
      *
      * @name gui.get_spine_skin
      * @param node [type:node] node to get spine skin from
-     * @return id [type:hash] spine skin id, 0 if no explicit skin is set
+     * @return id [type:hash|table] spine skin id, 0 if no explicit skin is set. A list of spine skin ids if the skin was set from two or more skins.
      */
     static int GetSpineSkin(lua_State* L)
     {
-        DM_LUA_STACK_CHECK(L, 1); // hash pushed onto state will increase stack by 1
+        DM_LUA_STACK_CHECK(L, 1); // hash or table pushed onto state will increase stack by 1
 
         dmGui::HScene scene = dmGui::LuaCheckScene(L);
         dmGui::HNode node = dmGui::LuaCheckNode(L, 1);
 
         VERIFY_SPINE_NODE(scene, node);
 
-        dmhash_t skin_id = dmSpine::GetSkin(scene, node);
-        dmScript::PushHash(L, skin_id);
+        const dmhash_t* skin_ids;
+        uint32_t count = dmSpine::GetSkin(scene, node, &skin_ids);
+        if (count == 1)
+        {
+            dmScript::PushHash(L, skin_ids[0]);
+            return 1;
+        }
+
+        lua_createtable(L, count, 0);
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            dmScript::PushHash(L, skin_ids[i]);
+            lua_rawseti(L, -2, i + 1);
+        }
         return 1;
     }
 

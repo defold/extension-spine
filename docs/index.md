@@ -206,11 +206,28 @@ A spine model also has a number of different properties that can be manipulated 
 : The animation playback rate (`number`).
 
 `skin`
-: The current skin on the component (`hash`).
+: The current skin on the component (`hash`). If the skin was set from two or more skins, `go.get()` returns a table with their hashes. `go.set()` only takes a single skin, use `spine.set_skin()` to set several. See [Combining skins](#combining-skins).
 
 
 `spine_scene`
 : The current spine scene of the spine component. If it gets replaced via `go.set()`, the bones will be created one frame later.
+
+
+#### Combining skins
+
+To dress a model in parts from several skins, pass a list of skins to `spine.set_skin()`:
+
+```lua
+spine.set_skin("#spinemodel", { "body", "shirt_blue", "hat" })
+```
+
+If several skins have an attachment for the same place in a slot, the last one in the list is used. The skins in the list aren't changed, so other models that use the same spine scene can wear something else.
+
+A list of two or more skins creates a separate skin that belongs to the model. It's freed when the model changes skin or spine scene, or is deleted. If you change one of the skins in the list later, for example with `spine.add_skin()`, call `spine.set_skin()` again to update the model.
+
+The table returned by `go.get("#spinemodel", "skin")` can be passed back to `spine.set_skin()`.
+
+Spine nodes in a GUI work the same way, using `gui.set_spine_skin()` and `gui.get_spine_skin()`.
 
 
 ### Material constants

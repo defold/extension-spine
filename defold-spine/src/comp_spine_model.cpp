@@ -645,10 +645,9 @@ namespace dmSpine
         }
 
         const char* skin_name = component->m_Resource->m_Ddf->m_Skin;
-        spine::Skin* skin = skin_name && skin_name[0]
-            ? scene_data->m_Skeleton->findSkin(skin_name)
-            : 0;
-        component->m_SkeletonInstance->setSkin(skin ? skin : scene_data->m_Skeleton->getDefaultSkin());
+        dmhash_t skin_id = skin_name && skin_name[0] ? dmHashString64(skin_name) : 0;
+        if (!SetSkin(component, &skin_id, 1, 0))
+            SetSkin(component, 0, 0, 0);
 
         component->m_AnimationStateInstance = new spine::AnimationState(*scene_data->m_AnimationStateData);
         if (!component->m_AnimationStateInstance)
@@ -2016,13 +2015,6 @@ namespace dmSpine
         ClearIKTargetBindings(component);
     }
 
-    static dmhash_t CaptureReloadSkin(SpineModelComponent* component)
-    {
-        spine::Skin* skin = component->m_SkeletonInstance ? component->m_SkeletonInstance->getSkin() : 0;
-        spine::Skin* default_skin = component->m_SceneData ? component->m_SceneData->m_Skeleton->getDefaultSkin() : 0;
-        return skin && skin != default_skin ? dmHashString64(skin->getName().buffer()) : 0;
-    }
-
     static spine::Animation* FindReloadAnimation(SpineModelComponent* component, dmhash_t animation_id)
     {
         uint32_t index = FindAnimationIndex(component, animation_id);
@@ -2142,7 +2134,8 @@ namespace dmSpine
         if (!force_rebuild && component->m_SceneData == spine_scene->m_Data)
             return true;
 
-        const dmhash_t skin_id = CaptureReloadSkin(component);
+        dmArray<dmhash_t> skin_ids;
+        CaptureSkinIds(component->m_Skin, skin_ids);
         const float animation_state_time_scale = component->m_AnimationStateInstance
             ? component->m_AnimationStateInstance->getTimeScale()
             : 1.0f;
@@ -2160,25 +2153,11 @@ namespace dmSpine
             return false;
         }
 
-        if (!skin_id)
-        {
-            // Zero explicitly represents the default skin. Reapply it so a
-            // runtime choice of default is not replaced by the model's authored skin.
-            CompSpineModelSetSkin(component, 0);
-        }
-        else
-        {
-            uint32_t* skin_index = component->m_SceneData->m_SkinNameToIndex.Get(skin_id);
-            if (!skin_index || *skin_index >= component->m_SceneData->m_Skeleton->getSkins().size())
-            {
-                dmLogWarning("Keeping the configured Spine skin after reload because skin '%s' no longer exists",
-                             dmHashReverseSafe64(skin_id));
-            }
-            else
-            {
-                CompSpineModelSetSkin(component, skin_id);
-            }
-        }
+        // Reapply even the default skin, which can differ from the authored one.
+        dmhash_t missing;
+        if (!SetSkin(component, skin_ids.Begin(), skin_ids.Size(), &missing))
+            dmLogWarning("Keeping the configured Spine skin after reload because skin '%s' no longer exists",
+                         dmHashReverseSafe64(missing));
 
         RestoreReloadTracks(component, track_states, entry_states, animation_state_time_scale);
         RestoreReloadIKTargets(component, ik_states);
@@ -2201,8 +2180,27 @@ namespace dmSpine
         SpineModelComponent* component = GetComponentFromIndex(world, *params.m_UserData);
         if (params.m_PropertyId == PROP_SKIN)
         {
-            spine::Skin* skin = component->m_SkeletonInstance->getSkin();
-            out_value.m_Variant = dmGameObject::PropertyVar(dmHashString64(skin ? skin->getName().buffer() : ""));
+            const dmhash_t* skin_ids;
+            uint32_t count = GetSkinIds(&component->m_Skin, &skin_ids);
+            if (count > 1)
+            {
+                int32_t value_index = 0;
+                dmGameObject::GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
+                if (value_index < 0 || (uint32_t)value_index >= count)
+                    return dmGameObject::PROPERTY_RESULT_INVALID_INDEX;
+
+                // go.get() returns a table with all the skins, unless it was asked for one of them
+                out_value.m_Variant = dmGameObject::PropertyVar(skin_ids[value_index]);
+                out_value.m_ValueType = dmGameObject::PROP_VALUE_ARRAY;
+                out_value.m_ArrayLength = count;
+                return dmGameObject::PROPERTY_RESULT_OK;
+            }
+
+            dmhash_t skin_id = skin_ids[0];
+            spine::Skin* default_skin = component->m_SceneData->m_Skeleton->getDefaultSkin();
+            if (!skin_id && default_skin)
+                skin_id = dmHashString64(default_skin->getName().buffer());
+            out_value.m_Variant = dmGameObject::PropertyVar(skin_id);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (params.m_PropertyId == PROP_ANIMATION)
@@ -2306,10 +2304,16 @@ namespace dmSpine
             if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_HASH)
                 return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
 
-            dmhash_t skin_id = params.m_Value.m_Hash;
-            if (skin_id == dmHashString64(""))
-                skin_id = 0;
-            if (!CompSpineModelSetSkin(component, skin_id))
+            // go.set() passes a table one element at a time, so a list can't be set as a whole
+            int32_t value_index = 0;
+            if (dmGameObject::GetPropertyOptionsIndex(params.m_Options, 0, &value_index) == dmGameObject::PROPERTY_RESULT_OK)
+            {
+                dmLogError("The skin property can only be set to a single skin. Use spine.set_skin() to set a list of skins");
+                return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
+            }
+
+            dmhash_t missing;
+            if (!CompSpineModelSetSkin(component, &params.m_Value.m_Hash, 1, &missing))
             {
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE;
             }
@@ -2599,18 +2603,11 @@ namespace dmSpine
         return false;
     }
 
-    bool CompSpineModelSetSkin(SpineModelComponent* component, dmhash_t skin_id)
+    bool CompSpineModelSetSkin(SpineModelComponent* component, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing)
     {
-        SpineSceneData* scene_data = GetSpineSceneData(component);
-
-        spine::Skin* skin = 0;
-        if (!FindSkin(scene_data, skin_id, &skin))
+        if (!SetSkin(component, skin_ids, count, missing))
             return false;
-
-        component->m_SkeletonInstance->setSkin(skin);
-        component->m_SkeletonInstance->setupPoseSlots();
         ForgetScriptValues(component, spine::Property_Rgb, spine::Property_Alpha, -1);
-
         return true;
     }
 

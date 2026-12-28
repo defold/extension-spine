@@ -58,8 +58,6 @@ struct InternalGuiNode : SpineSceneInstance
     dmArray<dmSpine::GuiSpineAnimationTrack> m_AnimationTracks;
     dmArray<dmScript::LuaCallbackInfo*> m_DeferredCallbacks;
     
-    dmhash_t            m_SkinId;
-
     dmVMath::Matrix4    m_Transform; // the world transform
 
     dmGui::HScene       m_GuiScene;
@@ -85,7 +83,6 @@ struct InternalGuiNode : SpineSceneInstance
     InternalGuiNode()
     : m_SpinePath(0)
     , m_SpineScene(0)
-    , m_SkinId(0)
     , m_Id(0)
     , m_CallbackInvocationDepth(0)
     , m_FindBones(0)
@@ -643,37 +640,16 @@ bool ClearSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id){
     return true;
 }
 
-static bool SetSkin(InternalGuiNode* node, dmhash_t skin_id)
-{
-    spine::Skin* skin = node->m_SceneData->m_Skeleton->getDefaultSkin();
-    spine::Array<spine::Skin*>& skins = node->m_SceneData->m_Skeleton->getSkins();
-    if (skin_id)
-    {
-        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id);
-        if (!index)
-        {
-            return false;
-        } else {
-            skin = skins[*index];
-        }
-    }
-
-    node->m_SkeletonInstance->setSkin(skin);
-    node->m_SkeletonInstance->setupPoseSlots();
-    node->m_SkinId = skin_id;
-    return true;
-}
-
-bool SetSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id)
+bool SetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    return SetSkin(node, skin_id);
+    return SetSkin(node, skin_ids, count, missing);
 }
 
-dmhash_t GetSkin(dmGui::HScene scene, dmGui::HNode hnode)
+uint32_t GetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t** skin_ids)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    return node->m_SkinId;
+    return GetSkinIds(&node->m_Skin, skin_ids);
 }
 
 dmhash_t GetAnimation(dmGui::HScene scene, dmGui::HNode hnode, int32_t track)
@@ -1121,8 +1097,7 @@ static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNo
         return false;
     }
 
-    node->m_SkinId = 0;
-    node->m_SkeletonInstance->setSkin(scene_data->m_Skeleton->getDefaultSkin());
+    SetSkin(node, 0, 0, 0);
 
     node->m_AnimationStateInstance = new spine::AnimationState(*node->m_SceneData->m_AnimationStateData);
     if (!node->m_AnimationStateInstance)
@@ -1260,7 +1235,8 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
         return true;
 
     const dmhash_t path = node->m_SpinePath;
-    const dmhash_t skin_id = node->m_SkinId;
+    dmArray<dmhash_t> skin_ids;
+    CaptureSkinIds(node->m_Skin, skin_ids);
     bool create_bones = node->m_FindBones || node->m_BonesNodes.Size() > 0;
     float animation_state_time_scale = node->m_AnimationStateInstance ? node->m_AnimationStateInstance->getTimeScale() : 1.0f;
 
@@ -1274,10 +1250,9 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
         return false;
     }
 
-    if (skin_id && !SetSkin(node, skin_id))
-    {
-        dmLogWarning("Spine skin '%s' no longer exists after scene reload", dmHashReverseSafe64(skin_id));
-    }
+    dmhash_t missing;
+    if (!SetSkin(node, skin_ids.Begin(), skin_ids.Size(), &missing))
+        dmLogWarning("Spine skin '%s' no longer exists after scene reload", dmHashReverseSafe64(missing));
 
     node->m_AnimationStateInstance->setTimeScale(animation_state_time_scale);
     RestoreReloadAnimationTracks(node, animation_tracks, entries);
@@ -1299,16 +1274,14 @@ static void* GuiClone(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameS
     // We don't get a GuiSetNodeDesc call when cloning, as we should already have the data we need in the node itself
     dst->m_Id = src->m_Id;
     dst->m_AdjustMode = src->m_AdjustMode;
-    dst->m_SkinId = src->m_SkinId;
 
     // Setup the spine structures
     // We don't create bones, as we may be part of a gui.clone_tree, which does the entire subtree, and returns a list of nodes to the user
     // As such, we need to retrieve the child nodes at a later step
     // But, since the cloned nodes doesn't have any id's, we can't fetch them via id
     // So, we instead create specific gui node type for the bones, and let them register themselves to this cloned node
-    SetupNode(src->m_SpinePath, src->m_SpineScene, dst, false);
-    if (src->m_SkinId)
-        SetSkin(dst, src->m_SkinId);
+    if (SetupNode(src->m_SpinePath, src->m_SpineScene, dst, false))
+        CloneSkin(src, dst);
     // Only attempt to find bones on the cloned node if the source node had bones.
     // Avoids unnecessary scanning and array growth when the original had no bones created.
     dst->m_FindBones = src->m_BonesNodes.Size() > 0 ? 1 : 0;
@@ -1408,7 +1381,7 @@ static void GuiSetNodeDesc(const dmGameSystem::CompGuiNodeContext* ctx, const dm
         return;
 
     if (skin_id) {
-        SetSkin(node, skin_id);
+        SetSkin(node, &skin_id, 1, 0);
     }
 
     if (default_animation_id) {

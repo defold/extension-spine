@@ -178,13 +178,15 @@
     - name: set_spine_skin
       type: function
       desc: Sets the spine skin on a spine node.
+            To combine skins, pass a list of them. If several skins have an attachment for the same place in a slot,
+            the last one in the list is used. The skins in the list aren't changed.
       parameters:
         - name: node
           type: node
           desc: node to set the spine skin on
         - name: spine_skin
-          type: string|hash
-          desc: spine skin id
+          type: string|hash|table
+          desc: spine skin id, or a list of ids. An empty list sets the default skin.
       examples:
        - desc: |-
             Change skin of a Spine node
@@ -194,11 +196,22 @@
               gui.set_spine_skin(gui.get_node("spine_node"), "monster")
             end
             ```
+       - desc: |-
+            Combine several skins
+
+            ```lua
+            function init(self)
+              gui.set_spine_skin(gui.get_node("spine_node"), { "monster_body", "monster_head", "hat" })
+            end
+            ```
 
 
     - name: add_spine_skin
       type: function
       desc: Add a spine skin on a spine node to another skin on the same node.
+            This changes the skin for everything using the same spine scene.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
+            To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
       parameters:
         - name: node
           type: node
@@ -223,6 +236,9 @@
     - name: copy_spine_skin
       type: function
       desc: Copy a spine skin on a spine node to another skin on the same node.
+            This changes the skin for everything using the same spine scene.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
+            To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
       parameters:
         - name: node
           type: node
@@ -247,6 +263,8 @@
     - name: clear_spine_skin
       type: function
       desc: Clear a spine skin on a spine node of all attachments and constraints
+            This changes the skin for everything using the same spine scene.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
       parameters:
         - name: node
           type: node
@@ -274,8 +292,8 @@
           desc: node to get spine skin from
       return:
         - name: id
-          type: hash
-          desc: spine skin id, 0 if no explicit skin is set
+          type: hash|table
+          desc: spine skin id, 0 if no explicit skin is set. A list of ids if the skin was set from two or more skins.
 
 
     - name: get_spine_animation

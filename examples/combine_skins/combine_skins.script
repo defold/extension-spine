@@ -1,0 +1,36 @@
+-- Two characters use the same spine scene, but wear different combinations of its skins.
+-- The left one changes outfit every second. The right one keeps its outfit, but is
+-- deleted and created again every second.
+
+local OUTFITS = {
+	{ "original_body", "blue_head" },
+	{ "blue_body", "original_head" },
+	{ "blue_body", "blue_head" },
+	{ "original_body", "original_head" },
+}
+local RIGHT_OUTFIT = OUTFITS[2]
+
+local function change_outfit(self)
+	self.outfit = self.outfit % #OUTFITS + 1
+	spine.set_skin(msg.url(nil, self.left, "spinemodel"), OUTFITS[self.outfit])
+end
+
+local function recreate(self)
+	if self.right then
+		go.delete(self.right)
+	end
+	self.right = factory.create("#character", vmath.vector3(300, 29, 0))
+	spine.set_skin(msg.url(nil, self.right, "spinemodel"), RIGHT_OUTFIT)
+end
+
+function init(self)
+	self.outfit = 0
+	self.left = factory.create("#character", vmath.vector3(100, 29, 0))
+	change_outfit(self)
+	recreate(self)
+
+	timer.delay(1, true, function()
+		change_outfit(self)
+		recreate(self)
+	end)
+end

@@ -75,17 +75,24 @@ function gui.set_spine_scene(node, spine_scene) end
 function gui.get_spine_scene(node) end
 
 ---Sets the spine skin on a spine node.
+---To combine skins, pass a list of them. If several skins have an attachment for the same place in a slot,
+---the last one in the list is used. The skins in the list aren't changed.
 ---@param node node node to set the spine skin on
----@param spine_skin string|hash spine skin id
+---@param spine_skin string|hash|(string|hash)[] spine skin id, or a list of ids. An empty list sets the default skin
 ---@example
 ---```
 ---function init(self)
----  gui.set_spine_skin(gui.get_node("spine_node"), "monster")
+---  local node = gui.get_node("spine_node")
+---  gui.set_spine_skin(node, "monster")
+---  gui.set_spine_skin(node, { "monster_body", "monster_head", "hat" })
 ---end
 ---```
 function gui.set_spine_skin(node, spine_skin) end
 
 ---Add a spine skin on a spine node to another skin on the same node.
+---This changes the skin for everything using the same spine scene.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
+---To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
 ---@param node node node having both skins
 ---@param spine_skin_a string|hash spine skin id that recieves other skin
 ---@param spine_skin_b string|hash spine skin id that will be added
@@ -98,6 +105,9 @@ function gui.set_spine_skin(node, spine_skin) end
 function gui.add_spine_skin(node, spine_skin_a, spine_skin_b) end
 
 ---Copy a spine skin on a spine node to another skin on the same node.
+---This changes the skin for everything using the same spine scene.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
+---To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
 ---@param node node node having both skins
 ---@param spine_skin_a string|hash spine skin id that copies other skin
 ---@param spine_skin_b string|hash spine skin id that will be copied
@@ -110,6 +120,8 @@ function gui.add_spine_skin(node, spine_skin_a, spine_skin_b) end
 function gui.copy_spine_skin(node, spine_skin_a, spine_skin_b) end
 
 ---Clear a spine skin on a spine node of all attachments and constraints
+---This changes the skin for everything using the same spine scene.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
 ---@param node node node having both skins
 ---@param spine_skin string|hash spine skin id
 ---@example
@@ -122,7 +134,7 @@ function gui.clear_spine_skin(node, spine_skin) end
 
 ---Gets the spine skin of a spine node
 ---@param node node node to get spine skin from
----@return hash id spine skin id, 0 if no explicit skin is set
+---@return hash|hash[] id spine skin id, 0 if no explicit skin is set. A list of ids if the skin was set from two or more skins
 function gui.get_spine_skin(node) end
 
 ---@class gui.get_spine_animation.get_properties

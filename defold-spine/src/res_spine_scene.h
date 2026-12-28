@@ -10,6 +10,8 @@
 #include <spine/Atlas.h>
 #include <spine/SkeletonData.h>
 
+#include "spine_skin.h"
+
 namespace spine
 {
     class AnimationState;
@@ -61,7 +63,8 @@ namespace dmSpine
         SpineSceneData*        m_SceneData;
         spine::Skeleton*       m_SkeletonInstance;
         spine::AnimationState* m_AnimationStateInstance;
-        bool                   m_Applying;
+        WornSkin               m_Skin;
+        SpineSceneInstance*    m_DeferredRelease;
 
         SpineSceneInstance();
         void ApplyAnimationState();

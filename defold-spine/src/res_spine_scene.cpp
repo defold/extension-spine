@@ -256,7 +256,8 @@ namespace dmSpine
     : m_SceneData(0)
     , m_SkeletonInstance(0)
     , m_AnimationStateInstance(0)
-    , m_Applying(false)
+    , m_Skin()
+    , m_DeferredRelease(0)
     {
     }
 
@@ -264,26 +265,29 @@ namespace dmSpine
     {
         // A Lua callback can install a new scene and play an animation on it
         // immediately. Keep the old generation alive until its event queue drains.
-        SpineSceneInstance active = *this;
-        m_Applying = true;
+        SpineSceneInstance deferred;
+        m_DeferredRelease = &deferred;
         m_AnimationStateInstance->apply(*m_SkeletonInstance);
-        m_Applying = false;
-        if (active.m_AnimationStateInstance != m_AnimationStateInstance)
-            active.ReleaseInstance();
+        m_DeferredRelease = 0;
+        if (deferred.m_AnimationStateInstance)
+            deferred.ReleaseInstance();
     }
 
     void SpineSceneInstance::ReleaseInstance()
     {
-        if (m_Applying)
+        if (m_DeferredRelease)
         {
-            // Remaining events belong to the old tracks. The stack copy in
-            // ApplyAnimationState owns their cleanup when apply() returns.
+            // Capture ownership at release time. A callback can change the
+            // combined skin and then switch scenes within the same apply().
             m_AnimationStateInstance->setListener((spine::AnimationStateListenerObject*)0);
+            *m_DeferredRelease = *this;
+            m_DeferredRelease->m_DeferredRelease = 0;
         }
         else
         {
             delete m_AnimationStateInstance;
             delete m_SkeletonInstance;
+            ReleaseSkin(this);
             ReleaseSceneData(m_SceneData);
         }
         *this = SpineSceneInstance();
