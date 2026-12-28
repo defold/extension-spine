@@ -13,6 +13,7 @@
 #include "comp_spine_model.h"
 #include "res_spine_scene.h"
 #include "spine_skin_utils.h"
+#include "spine_animation_reload.h"
 
 #include <spine/Animation.h>
 #include <spine/AnimationState.h>
@@ -1903,36 +1904,10 @@ namespace dmSpine
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    struct ReloadTrackEntryState
-    {
-        dmhash_t m_AnimationId;
-        float    m_AnimationDuration;
-        float    m_AnimationStart;
-        float    m_AnimationEnd;
-        float    m_AnimationLast;
-        float    m_TrackTime;
-        float    m_TrackEnd;
-        float    m_TimeScale;
-        float    m_Delay;
-        float    m_Alpha;
-        float    m_MixTime;
-        float    m_MixDuration;
-        float    m_EventThreshold;
-        float    m_MixAttachmentThreshold;
-        float    m_AlphaAttachmentThreshold;
-        float    m_MixDrawOrderThreshold;
-        uint8_t  m_Loop;
-        uint8_t  m_Additive;
-        spine::TrackEntry::MixFromOverride m_MixFromOverride;
-        uint8_t  m_Reverse;
-        uint8_t  m_ShortestRotation;
-    };
-
     struct ReloadTrackState
     {
         uint32_t                   m_TrackIndex;
-        uint32_t                   m_FirstEntry;
-        uint32_t                   m_EntryCount;
+        ReloadTrackRange           m_Entries;
         dmhash_t                   m_AnimationId;
         dmGameObject::Playback     m_Playback;
         dmMessage::URL             m_Listener;
@@ -1959,35 +1934,8 @@ namespace dmSpine
         values.Push(value);
     }
 
-    static ReloadTrackEntryState CaptureReloadTrackEntry(spine::TrackEntry* entry)
-    {
-        ReloadTrackEntryState state;
-        state.m_AnimationId = dmHashString64(entry->getAnimation().getName().buffer());
-        state.m_AnimationDuration = entry->getAnimation().getDuration();
-        state.m_AnimationStart = entry->getAnimationStart();
-        state.m_AnimationEnd = entry->getAnimationEnd();
-        state.m_AnimationLast = entry->getAnimationLast();
-        state.m_TrackTime = entry->getTrackTime();
-        state.m_TrackEnd = entry->getTrackEnd();
-        state.m_TimeScale = entry->getTimeScale();
-        state.m_Delay = entry->getDelay();
-        state.m_Alpha = entry->getAlpha();
-        state.m_MixTime = entry->getMixTime();
-        state.m_MixDuration = entry->getMixDuration();
-        state.m_EventThreshold = entry->getEventThreshold();
-        state.m_MixAttachmentThreshold = entry->getMixAttachmentThreshold();
-        state.m_AlphaAttachmentThreshold = entry->getAlphaAttachmentThreshold();
-        state.m_MixDrawOrderThreshold = entry->getMixDrawOrderThreshold();
-        state.m_Loop = entry->getLoop() ? 1 : 0;
-        state.m_Additive = entry->getAdditive() ? 1 : 0;
-        state.m_MixFromOverride = entry->getMixFromOverride();
-        state.m_Reverse = entry->getReverse() ? 1 : 0;
-        state.m_ShortestRotation = entry->getShortestRotation() ? 1 : 0;
-        return state;
-    }
-
     static void CaptureReloadTracks(SpineModelComponent* component, dmArray<ReloadTrackState>& track_states,
-                                    dmArray<ReloadTrackEntryState>& entry_states)
+                                    spine::Array<ReloadTrackEntryState>& entry_states)
     {
         for (uint32_t track_index = 0; track_index < component->m_AnimationTracks.Size(); ++track_index)
         {
@@ -1998,16 +1946,10 @@ namespace dmSpine
                 continue;
             }
 
-            dmArray<spine::TrackEntry*> chain;
-            for (spine::TrackEntry* entry = track.m_AnimationInstance; entry; entry = entry->getMixingFrom())
-            {
-                PushReloadValue(chain, entry);
-            }
-
             ReloadTrackState track_state;
             memset(&track_state, 0, sizeof(track_state));
             track_state.m_TrackIndex = track_index;
-            track_state.m_FirstEntry = entry_states.Size();
+            track_state.m_Entries = CaptureReloadTrack(track.m_AnimationInstance, entry_states, dmHashString64);
             track_state.m_AnimationId = track.m_AnimationId;
             track_state.m_Playback = track.m_Playback;
             track_state.m_Listener = track.m_Listener;
@@ -2015,13 +1957,6 @@ namespace dmSpine
             track_state.m_CallbackInfo = track.m_CallbackInfo;
             track_state.m_CallbackId = track.m_CallbackId;
 
-            // Recreate mixing chains from oldest to current.
-            for (int32_t chain_index = (int32_t)chain.Size() - 1; chain_index >= 0; --chain_index)
-            {
-                ReloadTrackEntryState entry_state = CaptureReloadTrackEntry(chain[chain_index]);
-                PushReloadValue(entry_states, entry_state, 8);
-            }
-            track_state.m_EntryCount = entry_states.Size() - track_state.m_FirstEntry;
             PushReloadValue(track_states, track_state);
 
             // Ownership is transferred to track_state. The old AnimationState
@@ -2098,53 +2033,6 @@ namespace dmSpine
         return index < animations.size() ? animations[index] : 0;
     }
 
-    static void RestoreReloadTrackEntry(spine::TrackEntry& entry, const ReloadTrackEntryState& state)
-    {
-        const float new_animation_duration = entry.getAnimation().getDuration();
-        const bool custom_range = fabsf(state.m_AnimationStart) > 0.00001f ||
-                                  fabsf(state.m_AnimationEnd - state.m_AnimationDuration) > 0.00001f;
-        if (custom_range && state.m_AnimationDuration > 0.0f)
-        {
-            float start = dmMath::Clamp(state.m_AnimationStart / state.m_AnimationDuration * new_animation_duration,
-                                        0.0f, new_animation_duration);
-            float end = dmMath::Clamp(state.m_AnimationEnd / state.m_AnimationDuration * new_animation_duration,
-                                      start, new_animation_duration);
-            entry.setAnimationStart(start);
-            entry.setAnimationEnd(end);
-        }
-
-        const float old_range = state.m_AnimationEnd - state.m_AnimationStart;
-        const float new_range = entry.getAnimationEnd() - entry.getAnimationStart();
-        const float range_scale = old_range > 0.0f ? new_range / old_range : 1.0f;
-
-        entry.setLoop(state.m_Loop != 0);
-        entry.setAdditive(state.m_Additive != 0);
-        entry.setMixFromOverride(state.m_MixFromOverride);
-        entry.setReverse(state.m_Reverse != 0);
-        entry.setShortestRotation(state.m_ShortestRotation != 0);
-        entry.setDelay(state.m_Delay);
-        entry.setTrackTime(state.m_TrackTime * range_scale);
-        entry.setTrackEnd(state.m_TrackEnd);
-        entry.setTimeScale(state.m_TimeScale);
-        entry.setAlpha(state.m_Alpha);
-        entry.setMixDuration(state.m_MixDuration);
-        entry.setMixTime(state.m_MixTime);
-        entry.setEventThreshold(state.m_EventThreshold);
-        entry.setMixAttachmentThreshold(state.m_MixAttachmentThreshold);
-        entry.setAlphaAttachmentThreshold(state.m_AlphaAttachmentThreshold);
-        entry.setMixDrawOrderThreshold(state.m_MixDrawOrderThreshold);
-
-        if (state.m_AnimationLast < 0.0f || old_range <= 0.0f)
-        {
-            entry.setAnimationLast(state.m_AnimationLast);
-        }
-        else
-        {
-            float last_unit = (state.m_AnimationLast - state.m_AnimationStart) / old_range;
-            entry.setAnimationLast(entry.getAnimationStart() + last_unit * new_range);
-        }
-    }
-
     static SpineAnimationTrack* CreateReloadTrackBinding(SpineModelComponent* component, uint32_t track_index)
     {
         if (track_index >= component->m_AnimationTracks.Capacity())
@@ -2171,7 +2059,7 @@ namespace dmSpine
     }
 
     static void RestoreReloadTracks(SpineModelComponent* component, dmArray<ReloadTrackState>& track_states,
-                                    const dmArray<ReloadTrackEntryState>& entry_states, float animation_state_time_scale)
+                                    const spine::Array<ReloadTrackEntryState>& entry_states, float animation_state_time_scale)
     {
         component->m_AnimationStateInstance->setTimeScale(animation_state_time_scale);
         component->m_AnimationStateInstance->setListener(IgnoreReloadSpineEvent, 0);
@@ -2179,47 +2067,22 @@ namespace dmSpine
         for (uint32_t track_state_index = 0; track_state_index < track_states.Size(); ++track_state_index)
         {
             ReloadTrackState& track_state = track_states[track_state_index];
-            if (track_state.m_EntryCount == 0)
-                continue;
-
-            const uint32_t last_entry_index = track_state.m_FirstEntry + track_state.m_EntryCount - 1;
-            if (!FindReloadAnimation(component, entry_states[last_entry_index].m_AnimationId))
-            {
-                dmLogWarning("Dropping Spine track %u after reload because animation '%s' no longer exists",
-                             track_state.m_TrackIndex + 1,
-                             dmHashReverseSafe64(entry_states[last_entry_index].m_AnimationId));
-                continue;
-            }
-
-            spine::TrackEntry* current_entry = 0;
-            for (uint32_t entry_offset = 0; entry_offset < track_state.m_EntryCount; ++entry_offset)
-            {
-                const ReloadTrackEntryState& entry_state = entry_states[track_state.m_FirstEntry + entry_offset];
-                spine::Animation* animation = FindReloadAnimation(component, entry_state.m_AnimationId);
+            auto find = [&](dmhash_t id) {
+                spine::Animation* animation = FindReloadAnimation(component, id);
                 if (!animation)
-                {
-                    dmLogWarning("Dropping missing Spine mixing animation '%s' on track %u after reload",
-                                 dmHashReverseSafe64(entry_state.m_AnimationId), track_state.m_TrackIndex + 1);
-                    continue;
-                }
-
-                current_entry = &component->m_AnimationStateInstance->setAnimation(track_state.m_TrackIndex, *animation,
-                                                                                    entry_state.m_Loop != 0);
-                RestoreReloadTrackEntry(*current_entry, entry_state);
-
-                // Mark mixing-from entries as applied before installing the
-                // next entry. This also preserves same-animation crossfades.
-                if (entry_offset + 1 < track_state.m_EntryCount)
-                    ApplyAnimations(component);
-            }
-
+                    dmLogWarning("Spine animation '%s' on track %u no longer exists after reload",
+                                 dmHashReverseSafe64(id), track_state.m_TrackIndex + 1);
+                return animation;
+            };
+            spine::TrackEntry* current_entry = RestoreReloadTrack(*component->m_AnimationStateInstance, track_state.m_TrackIndex,
+                                                                 track_state.m_Entries, entry_states, find);
             if (!current_entry)
                 continue;
 
             SpineAnimationTrack* track = CreateReloadTrackBinding(component, track_state.m_TrackIndex);
             track->m_AnimationInstance = current_entry;
             track->m_AnimationId = track_state.m_AnimationId ? track_state.m_AnimationId
-                                                             : entry_states[last_entry_index].m_AnimationId;
+                                                             : entry_states[track_state.m_Entries.m_FirstEntry].m_AnimationId;
             track->m_Playback = track_state.m_Playback;
             track->m_Listener = track_state.m_Listener;
             track->m_Context = track_state.m_Context;
@@ -2228,8 +2091,7 @@ namespace dmSpine
             track_state.m_CallbackInfo = 0;
         }
 
-        // Prime nextAnimationLast/nextTrackLast without delivering duplicate
-        // events from the restored cursor, then resume the normal listener.
+        // Recreate the current pose before the next update, without callbacks.
         ApplyAnimations(component);
         component->m_AnimationStateInstance->setListener(SpineEventListener, component);
         component->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
@@ -2285,7 +2147,7 @@ namespace dmSpine
             ? component->m_AnimationStateInstance->getTimeScale()
             : 1.0f;
         dmArray<ReloadTrackState> track_states;
-        dmArray<ReloadTrackEntryState> entry_states;
+        spine::Array<ReloadTrackEntryState> entry_states;
         dmArray<ReloadIKTargetState> ik_states;
         CaptureReloadTracks(component, track_states, entry_states);
         CaptureReloadIKTargets(component, ik_states);

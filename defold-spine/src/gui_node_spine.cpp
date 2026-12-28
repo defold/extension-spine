@@ -1,6 +1,7 @@
 #include "gui_node_spine.h"
 #include "res_spine_scene.h"
 #include "spine_skin_utils.h"
+#include "spine_animation_reload.h"
 #include <common/vertices.h>
 
 #include <dmsdk/dlib/buffer.h>
@@ -100,23 +101,7 @@ struct ReloadAnimationTrack
     dmGui::Playback                m_Playback;
     dmScript::LuaCallbackInfo*     m_CallbackInfo;
     uint32_t                       m_CallbackId;
-    float                          m_Delay;
-    float                          m_TrackTime;
-    float                          m_TrackEnd;
-    bool                           m_WasApplied;
-    float                          m_TimeScale;
-    float                          m_Alpha;
-    float                          m_EventThreshold;
-    float                          m_MixAttachmentThreshold;
-    float                          m_AlphaAttachmentThreshold;
-    float                          m_MixDrawOrderThreshold;
-    float                          m_MixTime;
-    float                          m_MixDuration;
-    bool                           m_Active;
-    bool                           m_Loop;
-    bool                           m_Additive;
-    bool                           m_Reverse;
-    bool                           m_ShortestRotation;
+    ReloadTrackRange               m_Entries;
 };
 
 static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones);
@@ -1101,7 +1086,8 @@ static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNo
 
 }
 
-static void CaptureReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAnimationTrack>& tracks)
+static void CaptureReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAnimationTrack>& tracks,
+                                         spine::Array<ReloadTrackEntryState>& entries)
 {
     uint32_t track_count = node->m_AnimationTracks.Size();
     if (track_count > tracks.Capacity())
@@ -1120,27 +1106,7 @@ static void CaptureReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAn
         // callback is either moved back to a rebuilt track or destroyed once.
         source.m_CallbackInfo = 0;
 
-        spine::TrackEntry* entry = source.m_AnimationInstance;
-        saved.m_Active = entry != 0 && source.m_AnimationId != 0;
-        if (saved.m_Active)
-        {
-            saved.m_Loop = entry->getLoop();
-            saved.m_Additive = entry->getAdditive();
-            saved.m_Reverse = entry->getReverse();
-            saved.m_ShortestRotation = entry->getShortestRotation();
-            saved.m_Delay = entry->getDelay();
-            saved.m_TrackTime = entry->getTrackTime();
-            saved.m_TrackEnd = entry->getTrackEnd();
-            saved.m_WasApplied = entry->wasApplied();
-            saved.m_TimeScale = entry->getTimeScale();
-            saved.m_Alpha = entry->getAlpha();
-            saved.m_EventThreshold = entry->getEventThreshold();
-            saved.m_MixAttachmentThreshold = entry->getMixAttachmentThreshold();
-            saved.m_AlphaAttachmentThreshold = entry->getAlphaAttachmentThreshold();
-            saved.m_MixDrawOrderThreshold = entry->getMixDrawOrderThreshold();
-            saved.m_MixTime = entry->getMixTime();
-            saved.m_MixDuration = entry->getMixDuration();
-        }
+        saved.m_Entries = CaptureReloadTrack(source.m_AnimationInstance, entries, dmHashString64);
         tracks.Push(saved);
     }
 }
@@ -1157,7 +1123,8 @@ static void DestroyReloadCallbacks(dmArray<ReloadAnimationTrack>& tracks)
     }
 }
 
-static void RestoreReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAnimationTrack>& tracks)
+static void RestoreReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAnimationTrack>& tracks,
+                                         const spine::Array<ReloadTrackEntryState>& entries)
 {
     uint32_t track_count = tracks.Size();
     if (track_count > node->m_AnimationTracks.Capacity())
@@ -1174,37 +1141,20 @@ static void RestoreReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAn
     for (uint32_t i = 0; i < track_count; ++i)
     {
         ReloadAnimationTrack& saved = tracks[i];
-        if (!saved.m_Active)
-            continue;
-
-        uint32_t animation_index = FindAnimationIndex(node, saved.m_AnimationId);
-        if (animation_index == INVALID_ANIMATION_INDEX || animation_index >= animations.size() || !animations[animation_index])
-        {
+        auto find = [&](dmhash_t id) -> spine::Animation* {
+            uint32_t index = FindAnimationIndex(node, id);
+            if (index < animations.size() && animations[index])
+                return animations[index];
             dmLogWarning("Spine animation '%s' on track %u no longer exists after scene reload",
-                         dmHashReverseSafe64(saved.m_AnimationId), i + 1);
+                         dmHashReverseSafe64(id), i + 1);
+            return 0;
+        };
+        spine::TrackEntry* entry = RestoreReloadTrack(*node->m_AnimationStateInstance, i, saved.m_Entries, entries, find);
+        if (!entry)
             continue;
-        }
-
-        spine::TrackEntry& entry = node->m_AnimationStateInstance->setAnimation((int)i, *animations[animation_index], saved.m_Loop);
-        entry.setAdditive(saved.m_Additive);
-        entry.setReverse(saved.m_Reverse);
-        entry.setShortestRotation(saved.m_ShortestRotation);
-        entry.setDelay(saved.m_Delay);
-        entry.setTrackEnd(saved.m_TrackEnd);
-        entry.setTimeScale(saved.m_TimeScale);
-        entry.setAlpha(saved.m_Alpha);
-        entry.setEventThreshold(saved.m_EventThreshold);
-        entry.setMixAttachmentThreshold(saved.m_MixAttachmentThreshold);
-        entry.setAlphaAttachmentThreshold(saved.m_AlphaAttachmentThreshold);
-        entry.setMixDrawOrderThreshold(saved.m_MixDrawOrderThreshold);
-        entry.setMixDuration(saved.m_MixDuration);
-        entry.setMixTime(saved.m_MixTime);
-        entry.setTrackTime(saved.m_TrackTime);
-        if (saved.m_WasApplied)
-            entry.markApplied();
 
         GuiSpineAnimationTrack& target = node->m_AnimationTracks[i];
-        target.m_AnimationInstance = &entry;
+        target.m_AnimationInstance = entry;
         target.m_AnimationId = saved.m_AnimationId;
         target.m_Playback = saved.m_Playback;
         target.m_CallbackInfo = saved.m_CallbackInfo;
@@ -1261,9 +1211,10 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
     float animation_state_time_scale = node->m_AnimationStateInstance ? node->m_AnimationStateInstance->getTimeScale() : 1.0f;
 
     dmArray<ReloadAnimationTrack> animation_tracks;
+    spine::Array<ReloadTrackEntryState> entries;
     dmArray<GuiIKTarget> ik_targets;
     dmArray<GuiIKTarget> ik_target_positions;
-    CaptureReloadAnimationTracks(node, animation_tracks);
+    CaptureReloadAnimationTracks(node, animation_tracks, entries);
     CaptureReloadIKTargets(node->m_IKTargets, ik_targets);
     CaptureReloadIKTargets(node->m_IKTargetPositions, ik_target_positions);
 
@@ -1279,7 +1230,7 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
     }
 
     node->m_AnimationStateInstance->setTimeScale(animation_state_time_scale);
-    RestoreReloadAnimationTracks(node, animation_tracks);
+    RestoreReloadAnimationTracks(node, animation_tracks, entries);
     RestoreReloadIKTargets(node, ik_targets, node->m_IKTargets);
     RestoreReloadIKTargets(node, ik_target_positions, node->m_IKTargetPositions);
     return true;

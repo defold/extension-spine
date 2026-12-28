@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <spine/spine.h>
+#include "../../defold-spine/src/spine_animation_reload.h"
 
 namespace spine
 {
@@ -79,6 +80,11 @@ static int TestReverseEvents()
     return 0;
 }
 
+static uint64_t AnimationId(const char* name)
+{
+    return name[0];
+}
+
 static int TestReloadEvents()
 {
     SkeletonData data;
@@ -101,13 +107,12 @@ static int TestReloadEvents()
             before.update(dt);
             before.apply(skeleton);
         }
+        Array<dmSpine::ReloadTrackEntryState> entries;
+        dmSpine::ReloadTrackRange range = dmSpine::CaptureReloadTrack(&entry, entries, AnimationId);
         Array<int> log;
         AnimationState after(settings);
         after.setListener(RecordEvent, &log);
-        TrackEntry& restored = after.setAnimation(0, clip, entry.getLoop());
-        restored.setTrackTime(entry.getTrackTime());
-        if (entry.wasApplied())
-            restored.markApplied();
+        dmSpine::RestoreReloadTrack(after, 0, range, entries, [&](uint64_t) { return &clip; });
         after.update(0.01f);
         after.apply(skeleton);
         if (dt ? log.size() != 0 : (log.size() != 1 || log[0] != 0))
@@ -128,9 +133,71 @@ static int TestReloadEvents()
     return 0;
 }
 
+static void KeyTranslation(Animation& animation, float value)
+{
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateXTimeline* x = new TranslateXTimeline(1, 0, 0);
+    x->setFrame(0, 0, value);
+    timelines.add(x);
+    animation.setTimelines(timelines, bones);
+    animation.setDuration(2);
+}
+
+static int TestReloadFade()
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton original(data), restored(data);
+    Animation a("a"), b("b");
+    KeyTranslation(a, 0);
+    KeyTranslation(b, 100);
+    AnimationStateData settings(data);
+    AnimationState before(settings);
+    before.setAnimation(0, a, true);
+    before.apply(original);
+    before.setAnimation(0, b, true).setMixDuration(1);
+    before.update(0.5f);
+    before.apply(original);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        // Interrupt the fade by playing the current animation again.
+        if (pass)
+        {
+            before.setAnimation(0, b, true).setMixDuration(1);
+            before.update(0.125f);
+            before.apply(original);
+        }
+        Array<dmSpine::ReloadTrackEntryState> entries;
+        dmSpine::ReloadTrackRange range = dmSpine::CaptureReloadTrack(before.getTracks()[0], entries, AnimationId);
+        AnimationState after(settings);
+        auto find = [&](uint64_t id) { return id == 'a' ? &a : &b; };
+        TrackEntry* current = dmSpine::RestoreReloadTrack(after, 0, range, entries, find);
+        if (!current || !current->getMixingFrom() || (pass && !current->getMixingFrom()->getMixingFrom()))
+        {
+            fprintf(stderr, "Lost mixing chain on reload\n");
+            return 1;
+        }
+        before.update(0.01f);
+        before.apply(original);
+        after.update(0.01f);
+        after.apply(restored);
+        float expected = original.getRootBone()->getPose().getX();
+        float actual = restored.getRootBone()->getPose().getX();
+        if (expected != actual || (!pass && expected != 51))
+        {
+            fprintf(stderr, "Reloaded crossfade expected %g, got %g\n", expected, actual);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main()
 {
     int failures = TestReverseEvents();
     failures += TestReloadEvents();
+    failures += TestReloadFade();
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
