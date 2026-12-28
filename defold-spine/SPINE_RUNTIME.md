@@ -47,6 +47,9 @@ Preserve these local changes when updating the runtime.
   32 bits of a property ID, so global wind and gravity have distinct weights.
 - `AnimationState.cpp` dispatches reverse events in playback order on each
   side of a loop boundary and preserves the order of simultaneous events.
+- `TrackEntry::markApplied()` restores both event cursors at the current
+  playback time after a scene reload. Entries that have never been applied
+  still deliver their first events normally.
 - `SkeletonRenderer.cpp` skips clipping attachments on inactive bones while
   still honoring transparent masks on active bones. It skips empty commands
   before comparing vertex colors and caps batches at 65,536 vertices so

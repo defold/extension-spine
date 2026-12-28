@@ -103,7 +103,7 @@ struct ReloadAnimationTrack
     float                          m_Delay;
     float                          m_TrackTime;
     float                          m_TrackEnd;
-    float                          m_AnimationLast;
+    bool                           m_WasApplied;
     float                          m_TimeScale;
     float                          m_Alpha;
     float                          m_EventThreshold;
@@ -1131,7 +1131,7 @@ static void CaptureReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAn
             saved.m_Delay = entry->getDelay();
             saved.m_TrackTime = entry->getTrackTime();
             saved.m_TrackEnd = entry->getTrackEnd();
-            saved.m_AnimationLast = entry->getAnimationLast();
+            saved.m_WasApplied = entry->wasApplied();
             saved.m_TimeScale = entry->getTimeScale();
             saved.m_Alpha = entry->getAlpha();
             saved.m_EventThreshold = entry->getEventThreshold();
@@ -1200,7 +1200,8 @@ static void RestoreReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAn
         entry.setMixDuration(saved.m_MixDuration);
         entry.setMixTime(saved.m_MixTime);
         entry.setTrackTime(saved.m_TrackTime);
-        entry.setAnimationLast(saved.m_AnimationLast);
+        if (saved.m_WasApplied)
+            entry.markApplied();
 
         GuiSpineAnimationTrack& target = node->m_AnimationTracks[i];
         target.m_AnimationInstance = &entry;

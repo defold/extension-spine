@@ -319,6 +319,12 @@ namespace spine {
 		/// See AnimationState::apply(Skeleton).
 		bool wasApplied();
 
+		/// Restore a previously applied entry without replaying its events or loop completions.
+		void markApplied() {
+			_animationLast = _nextAnimationLast = getAnimationTime();
+			_trackLast = _nextTrackLast = _trackTime;
+		}
+
 		/// Returns true if there is a next track entry that is ready to become the current track entry during the
 		/// next AnimationState::update(float)}
 		bool isNextReady() {

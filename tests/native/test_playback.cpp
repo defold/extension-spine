@@ -79,8 +79,58 @@ static int TestReverseEvents()
     return 0;
 }
 
+static int TestReloadEvents()
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    EventData event("event");
+    Animation clip("clip");
+    const float times[] = {0, 0.1f, 0.25f};
+    KeyEvents(clip, event, times, 3);
+    AnimationStateData settings(data);
+    AnimationState before(settings);
+    TrackEntry& entry = before.setAnimation(0, clip, true);
+    // Reload before the first frame, immediately after an event, and
+    // after a complete loop. The next update must only emit new events.
+    const float steps[] = {0, 0.05f, 0.10f, 0.9f, 0.10f};
+    for (float dt : steps)
+    {
+        if (dt)
+        {
+            before.update(dt);
+            before.apply(skeleton);
+        }
+        Array<int> log;
+        AnimationState after(settings);
+        after.setListener(RecordEvent, &log);
+        TrackEntry& restored = after.setAnimation(0, clip, entry.getLoop());
+        restored.setTrackTime(entry.getTrackTime());
+        if (entry.wasApplied())
+            restored.markApplied();
+        after.update(0.01f);
+        after.apply(skeleton);
+        if (dt ? log.size() != 0 : (log.size() != 1 || log[0] != 0))
+        {
+            fprintf(stderr, "Unexpected events on first update after reload at %g\n", entry.getTrackTime());
+            return 1;
+        }
+        log.clear();
+        after.update(0.11f);
+        after.apply(skeleton);
+        int next_event = entry.getAnimationTime() < 0.1f ? 1 : 2;
+        if (log.size() != 1 || log[0] != next_event)
+        {
+            fprintf(stderr, "Lost next event after reload at %g\n", entry.getTrackTime());
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main()
 {
     int failures = TestReverseEvents();
+    failures += TestReloadEvents();
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }
