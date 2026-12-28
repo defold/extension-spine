@@ -1228,22 +1228,22 @@ void AnimationState::eventsReverse(TrackEntry *entry, float animationLast, float
 		EventTimeline *eventTimeline = static_cast<EventTimeline *>(timelines[i]);
 		Array<Event *> &timelineEvents = eventTimeline->getEvents();
 		Array<float> &frames = eventTimeline->getFrames();
-		int frameCount = (int) frames.size();
-		if (from >= to) {
-			for (int ii = 0; ii < frameCount; ii++) {
-				if (frames[ii] < to) continue;
-				if (frames[ii] >= from) break;
-				_events.add(timelineEvents[ii]);
+		// Traverse [end, start) backwards, keeping simultaneous events in authored order.
+		auto collect = [&](float start, float end) {
+			size_t frame = frames.size();
+			while (frame > 0 && frames[frame - 1] >= start) --frame;
+			while (frame > 0 && frames[frame - 1] >= end) {
+				size_t after = frame;
+				float time = frames[--frame];
+				while (frame > 0 && frames[frame - 1] == time) --frame;
+				for (size_t j = frame; j < after; ++j) _events.add(timelineEvents[j]);
 			}
-		} else {
-			for (int ii = 0; ii < frameCount; ii++) {
-				if (frames[ii] >= from) break;
-				_events.add(timelineEvents[ii]);
-			}
-			int ii = 0;
-			for (; ii < frameCount; ii++)
-				if (frames[ii] >= to) break;
-			for (; ii < frameCount; ii++) _events.add(timelineEvents[ii]);
+		};
+		if (from >= to)
+			collect(from, to);
+		else {
+			collect(from, 0);
+			collect(FLT_MAX, to);
 		}
 	}
 }

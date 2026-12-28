@@ -45,6 +45,8 @@ Preserve these local changes when updating the runtime.
   Before its first key an additive offset leaves that fade untouched.
 - `PhysicsConstraintTimeline` keeps the global constraint index in the low
   32 bits of a property ID, so global wind and gravity have distinct weights.
+- `AnimationState.cpp` dispatches reverse events in playback order on each
+  side of a loop boundary and preserves the order of simultaneous events.
 - `SkeletonRenderer.cpp` skips empty commands before comparing vertex colors
   and caps batches at 65,536 vertices so rebased 16-bit indices cannot wrap.
 - `Skin.cpp`, `Attachment`, `Slot.cpp` and `SlotPose` count pose references to
