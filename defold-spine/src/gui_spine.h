@@ -20,6 +20,7 @@ void GuiSpineSceneRelease(dmGui::HScene scene);
 // Register/unregister Spine GUI nodes within a scene (for override propagation)
 void GuiSpineRegisterNode(dmGui::HScene scene, dmGui::HNode node);
 void GuiSpineUnregisterNode(dmGui::HScene scene, dmGui::HNode node);
+const dmArray<dmGui::HNode>* GuiSpineGetNodes(dmGui::HScene scene);
 
 // Resource lookup wrapper for GUI: checks local overrides for spinescenec, then falls back
 void* GetResource(dmGui::HScene scene, dmhash_t name_hash, dmhash_t suffix_hash);

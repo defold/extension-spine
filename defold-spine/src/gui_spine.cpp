@@ -278,6 +278,12 @@ void GuiSpineRegisterNode(dmGui::HScene scene, dmGui::HNode node)
     nodes->Push(node);
 }
 
+const dmArray<dmGui::HNode>* GuiSpineGetNodes(dmGui::HScene scene)
+{
+    dmArray<dmGui::HNode>** nodes = g_SceneNodes.Get(SceneKey(scene));
+    return nodes ? *nodes : 0;
+}
+
 void GuiSpineUnregisterNode(dmGui::HScene scene, dmGui::HNode node)
 {
     dmArray<dmGui::HNode>** nodes_ptr = g_SceneNodes.Get(SceneKey(scene));

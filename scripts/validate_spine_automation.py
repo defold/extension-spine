@@ -87,7 +87,7 @@ EXAMPLES = (
     Example(8, "GUI Mix Skins", "gui_mix_skins_proxy", 0, "GUI Mix Skins Example", observe_seconds=1.1, exercise="gui_shared_skin"),
     Example(9, "Color Slots", "slot_color_proxy", 1, "Slot Coloring Example", observe_seconds=1.1),
     Example(10, "Physics", "physics_proxy", 1, "Physics Example", observe_seconds=0.4, exercise="physics"),
-    Example(11, "GUI Spine Demo", "gui_spine_demo_proxy", 0, "GUI Spine Demo Example", observe_seconds=0.35),
+    Example(11, "GUI Spine Demo", "gui_spine_demo_proxy", 0, "GUI Spine Demo Example", observe_seconds=0.35, exercise="gui_reload"),
     Example(12, "MixBlend 'Add' Demo", "owl_mix_blend_add_proxy", 1, observe_seconds=0.45, exercise="owl"),
     Example(13, "Tank Black Tint", "tank_black_tint_proxy", 1),
     Example(14, "Swap Spine Scenes", "swap_spinescene_proxy", 3, observe_seconds=4.25, exercise="swap"),
@@ -579,6 +579,11 @@ def pre_wait_exercise(
     elif example.exercise == "gui_shared_skin":
         evidence["shared_skin"] = exercise_shared_skin(
             game, log_start, timeout, "GUI", 2, "mouth-smile", artifact_prefix
+        )
+    elif example.exercise == "gui_reload":
+        evidence["command"] = json_safe(game.command(EXERCISE_CURRENT_COMMAND, {}, timeout=timeout))
+        evidence["observed_log_lines"] = wait_for_log_tokens(
+            game, log_start, ("GUI bone reload regression passed",), timeout=timeout
         )
     elif example.exercise == "swap":
         evidence["gui_node_count_before"] = game.count(kind="gui_node")

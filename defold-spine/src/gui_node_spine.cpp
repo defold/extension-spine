@@ -104,7 +104,7 @@ struct ReloadAnimationTrack
     ReloadTrackRange               m_Entries;
 };
 
-static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones);
+static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones, bool reload = false);
 static void DestroySpineState(InternalGuiNode* node);
 static spine::IkConstraint* GetIKConstraint(InternalGuiNode* node, dmhash_t constraint_id);
 
@@ -878,23 +878,97 @@ static dmGui::HNode CreateBone(dmGui::HScene scene, dmGui::HNode gui_parent, dmG
     return gui_bone;
 }
 
-static bool CreateBones(InternalGuiNode* node, dmGui::HScene scene, dmGui::HNode gui_parent, spine::Bone* bone)
+static bool AddBone(InternalGuiNode* node, spine::Bone* bone)
 {
-    dmGui::HNode gui_bone = CreateBone(scene, gui_parent, node->m_AdjustMode, node->m_Id, bone);
+    dmGui::HNode gui_bone = CreateBone(node->m_GuiScene, node->m_GuiNode, node->m_AdjustMode, node->m_Id, bone);
     if (!gui_bone)
         return false;
 
     node->m_BonesNodes.Push(gui_bone);
-    node->m_BonesIds.Push(dmGui::GetNodeId(scene, gui_bone));
+    node->m_BonesIds.Push(dmGui::GetNodeId(node->m_GuiScene, gui_bone));
     node->m_BonesNames.Push(dmHashString64(bone->getData().getName().buffer()));
     node->m_Bones.Push(bone);
+    return true;
+}
 
+static bool CreateBones(InternalGuiNode* node, spine::Bone* bone)
+{
+    if (!AddBone(node, bone))
+        return false;
     spine::Array<spine::Bone*>& children = bone->getChildren();
     for (size_t i = 0; i < children.size(); ++i)
     {
         spine::Bone* child_bone = children[i];
 
-        if (!CreateBones(node, scene, gui_parent, child_bone))
+        if (!CreateBones(node, child_bone))
+            return false;
+    }
+    return true;
+}
+
+static void RemoveReloadBone(InternalGuiNode* node, dmGui::HNode bone)
+{
+    dmGui::HScene scene = node->m_GuiScene;
+    // Targets can follow a bone on another Spine node in this GUI scene.
+    const dmArray<dmGui::HNode>* nodes = GuiSpineGetNodes(scene);
+    for (uint32_t i = 0; nodes && i < nodes->Size(); ++i)
+    {
+        InternalGuiNode* owner = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, (*nodes)[i]);
+        for (uint32_t j = owner->m_IKTargets.Size(); j > 0; --j)
+        {
+            if (owner->m_IKTargets[j - 1].m_TargetNode == bone)
+                owner->m_IKTargets.EraseSwap(j - 1);
+        }
+    }
+
+    // Deleting a GUI node recursively deletes its children. Keep user-owned
+    // nodes alive on the Spine parent when their attachment bone is gone.
+    dmGui::HNode child = dmGui::GetFirstChildNode(scene, bone);
+    while (child != dmGui::INVALID_HANDLE)
+    {
+        dmGui::HNode next = dmGui::GetNextNode(scene, child);
+        dmGui::SetNodeParent(scene, child, node->m_GuiNode, true);
+        child = next;
+    }
+    dmGui::DeleteNode(scene, bone);
+}
+
+static bool RebindBones(InternalGuiNode* node)
+{
+    spine::Array<spine::Bone*>& bones = node->m_SkeletonInstance->getBones();
+    dmHashTable64<spine::Bone*> remaining;
+    uint32_t count = (uint32_t)bones.size();
+    remaining.SetCapacity(count, count);
+    for (uint32_t i = 0; i < count; ++i)
+        remaining.Put(dmHashString64(bones[i]->getData().getName().buffer()), bones[i]);
+
+    // Keep GUI sibling order for clone_tree even if the new skeleton changed
+    // bone order. Release missing nodes before allocating any new ones.
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < node->m_BonesNodes.Size(); ++i)
+    {
+        dmhash_t name = node->m_BonesNames[i];
+        spine::Bone** bone = remaining.Get(name);
+        if (!bone)
+        {
+            RemoveReloadBone(node, node->m_BonesNodes[i]);
+            continue;
+        }
+        node->m_BonesNodes[kept] = node->m_BonesNodes[i];
+        node->m_BonesIds[kept] = node->m_BonesIds[i];
+        node->m_BonesNames[kept] = name;
+        node->m_Bones[kept] = *bone;
+        UpdateTransform(node->m_GuiScene, node->m_BonesNodes[kept], *bone);
+        remaining.Erase(name);
+        ++kept;
+    }
+    node->m_BonesNodes.SetSize(kept);
+    node->m_BonesIds.SetSize(kept);
+    node->m_BonesNames.SetSize(kept);
+    node->m_Bones.SetSize(kept);
+    for (uint32_t i = 0; i < count && !remaining.Empty(); ++i)
+    {
+        if (remaining.Get(dmHashString64(bones[i]->getData().getName().buffer())) && !AddBone(node, bones[i]))
             return false;
     }
     return true;
@@ -919,7 +993,9 @@ static bool CreateBones(InternalGuiNode* node)
         node->m_Bones.SetCapacity(num_bones);
     }
 
-    return CreateBones(node, node->m_GuiScene, node->m_GuiNode, node->m_SkeletonInstance->getRootBone());
+    if (!node->m_BonesNodes.Empty())
+        return RebindBones(node);
+    return CreateBones(node, node->m_SkeletonInstance->getRootBone());
 }
 
 static void UpdateBones(InternalGuiNode* node)
@@ -954,19 +1030,6 @@ static void FindGuiBones(InternalGuiNode* node, dmGui::HScene scene, dmGui::HNod
     }
 }
 
-static void FindSpineBones(InternalGuiNode* node, spine::Bone* bone)
-{
-    // We add them in the same order as they were created
-    node->m_Bones.Push(bone);
-
-    spine::Array<spine::Bone*>& children = bone->getChildren();
-    for (size_t i = 0; i < children.size(); ++i)
-    {
-        spine::Bone* child_bone = children[i];
-        FindSpineBones(node, child_bone);
-    }
-}
-
 static void FindBones(InternalGuiNode* node)
 {
     dmGui::HNode child = GetFirstChildNode(node->m_GuiScene, node->m_GuiNode);
@@ -979,8 +1042,11 @@ static void FindBones(InternalGuiNode* node)
         }
         child = dmGui::GetNextNode(node->m_GuiScene, child);
     }
-
-    FindSpineBones(node, node->m_SkeletonInstance->getRootBone());
+    // gui.clone can omit the children that gui.clone_tree would have copied.
+    uint32_t count = node->m_BonesNodes.Size();
+    node->m_BonesIds.SetSize(count);
+    node->m_BonesNames.SetSize(count);
+    node->m_Bones.SetSize(count);
 }
 
 static void DestroySpineState(InternalGuiNode* node)
@@ -991,9 +1057,6 @@ static void DestroySpineState(InternalGuiNode* node)
         ClearTrackCallback(node, &node->m_AnimationTracks[i]);
     }
     node->m_AnimationTracks.SetSize(0);
-
-    node->m_IKTargets.SetSize(0);
-    node->m_IKTargetPositions.SetSize(0);
 
     node->ReleaseInstance();
     node->m_SpineScene = 0;
@@ -1022,7 +1085,7 @@ static void GuiDestroy(const dmGameSystem::CompGuiNodeContext* ctx, const dmGame
     dmSpine::GuiSpineUnregisterNode(nodectx->m_Scene, nodectx->m_Node);
 }
 
-static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones)
+static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones, bool reload)
 {
     SpineSceneData* scene_data = RetainSceneData(resource);
     if (!scene_data)
@@ -1032,13 +1095,18 @@ static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNo
     }
 
     // Scene swaps, cloned nodes, reloads and layout changes all reuse this node.
-    // Discover cloned children before removing the old bone hierarchy.
+    // Discover cloned children before replacing the old skeleton.
     if (node->m_FindBones)
     {
         node->m_FindBones = 0;
         FindBones(node);
     }
-    DeleteBones(node);
+    if (!reload)
+    {
+        DeleteBones(node);
+        node->m_IKTargets.SetSize(0);
+        node->m_IKTargetPositions.SetSize(0);
+    }
     DestroySpineState(node);
 
     node->m_SpinePath    = path;
@@ -1167,32 +1235,18 @@ static void RestoreReloadAnimationTracks(InternalGuiNode* node, dmArray<ReloadAn
     DestroyReloadCallbacks(tracks);
 }
 
-static void CaptureReloadIKTargets(const dmArray<GuiIKTarget>& source, dmArray<GuiIKTarget>& targets)
+static void RestoreReloadIKTargets(InternalGuiNode* node, dmArray<GuiIKTarget>& targets)
 {
-    uint32_t target_count = source.Size();
-    if (target_count > targets.Capacity())
-        targets.SetCapacity(target_count);
-    for (uint32_t i = 0; i < target_count; ++i)
-        targets.Push(source[i]);
-}
-
-static void RestoreReloadIKTargets(InternalGuiNode* node, const dmArray<GuiIKTarget>& targets, dmArray<GuiIKTarget>& destination)
-{
-    uint32_t target_count = targets.Size();
-    if (target_count > destination.Capacity())
-        destination.SetCapacity(target_count);
-
-    for (uint32_t i = 0; i < target_count; ++i)
+    for (uint32_t i = targets.Size(); i > 0; --i)
     {
-        GuiIKTarget target = targets[i];
+        GuiIKTarget& target = targets[i - 1];
         target.m_Constraint = GetIKConstraint(node, target.m_ConstraintHash);
         if (!target.m_Constraint)
         {
             dmLogWarning("Spine IK constraint '%s' no longer exists after scene reload",
                          dmHashReverseSafe64(target.m_ConstraintHash));
-            continue;
+            targets.EraseSwap(i - 1);
         }
-        destination.Push(target);
     }
 }
 
@@ -1212,13 +1266,9 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
 
     dmArray<ReloadAnimationTrack> animation_tracks;
     spine::Array<ReloadTrackEntryState> entries;
-    dmArray<GuiIKTarget> ik_targets;
-    dmArray<GuiIKTarget> ik_target_positions;
     CaptureReloadAnimationTracks(node, animation_tracks, entries);
-    CaptureReloadIKTargets(node->m_IKTargets, ik_targets);
-    CaptureReloadIKTargets(node->m_IKTargetPositions, ik_target_positions);
 
-    if (!SetupNode(path, resource, node, create_bones))
+    if (!SetupNode(path, resource, node, create_bones, true))
     {
         DestroyReloadCallbacks(animation_tracks);
         return false;
@@ -1231,8 +1281,8 @@ bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneReso
 
     node->m_AnimationStateInstance->setTimeScale(animation_state_time_scale);
     RestoreReloadAnimationTracks(node, animation_tracks, entries);
-    RestoreReloadIKTargets(node, ik_targets, node->m_IKTargets);
-    RestoreReloadIKTargets(node, ik_target_positions, node->m_IKTargetPositions);
+    RestoreReloadIKTargets(node, node->m_IKTargets);
+    RestoreReloadIKTargets(node, node->m_IKTargetPositions);
     return true;
 }
 
@@ -1274,7 +1324,10 @@ static void* GuiClone(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameS
     memcpy(dst->m_BonesIds.Begin(), src->m_BonesIds.Begin(), sizeof(dmhash_t) * num_bones);
     dst->m_BonesNames.SetSize(num_bones);
     memcpy(dst->m_BonesNames.Begin(), src->m_BonesNames.Begin(), sizeof(dmhash_t) * num_bones);
-
+    // A reloaded node retains the GUI order of surviving bones, which can
+    // differ from the new skeleton's traversal order.
+    for (uint32_t i = 0; i < num_bones; ++i)
+        dst->m_Bones.Push(dst->m_SkeletonInstance->getBones()[src->m_Bones[i]->getData().getIndex()]);
 
     // Copy transform
     dst->m_Transform    = src->m_Transform;
