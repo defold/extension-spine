@@ -376,6 +376,10 @@ On higher tracks, `spine.MIX_BLEND_ADD` adds animation offsets to the underlying
 `spine.MIX_BLEND_FIRST` and `spine.MIX_BLEND_REPLACE` both use Spine 4.3's
 automatic blend source for each timeline.
 
+### Hot reloading a Spine scene
+
+Spine models and GUI nodes resume matching animations at their current cursors and blend weights. Spine chooses each bone's rotation direction again at reload time. If you reload during a crossfade or a partially weighted animation, a bone may turn in a different direction or jump to a different angle.
+
 ## Playback Modes
 
 Animations can be played either once or in a loop. How the animation plays is determined by the playback mode:
