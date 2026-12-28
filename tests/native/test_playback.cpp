@@ -90,7 +90,7 @@ static TrackEntry* ReloadTrack(AnimationState& state, Skeleton& skeleton, TrackE
 {
     dmSpine::AnimationReload reload;
     reload.Capture(source, AnimationId);
-    reload.Restore(state, [&](int, uint64_t id) { return find(id); }, [&]() { state.apply(skeleton); });
+    reload.Restore(state, skeleton, [&](int, uint64_t id) { return find(id); }, [&]() { state.apply(skeleton); });
     return state.getTrack(0);
 }
 
@@ -113,7 +113,7 @@ static int TestReloadEvents()
     {
         if (dt)
         {
-            before.update(dt);
+            dmSpine::UpdatePlayback(before, dt);
             before.apply(skeleton);
         }
         Array<int> log;
@@ -121,7 +121,7 @@ static int TestReloadEvents()
         AnimationState after(settings);
         ReloadTrack(after, restored, &entry, [&](uint64_t) { return &clip; });
         after.setListener(RecordEvent, &log);
-        after.update(0.01f);
+        dmSpine::UpdatePlayback(after, 0.01f);
         after.apply(restored);
         if (dt ? log.size() != 0 : (log.size() != 1 || log[0] != 0))
         {
@@ -129,7 +129,7 @@ static int TestReloadEvents()
             return 1;
         }
         log.clear();
-        after.update(0.11f);
+        dmSpine::UpdatePlayback(after, 0.11f);
         after.apply(restored);
         int next_event = entry.getAnimationTime() < 0.1f ? 1 : 2;
         if (log.size() != 1 || log[0] != next_event)
@@ -139,6 +139,36 @@ static int TestReloadEvents()
         }
     }
     return 0;
+}
+
+static int TestReloadPendingSeek()
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton original(data), restored(data);
+    EventData event("event");
+    Animation clip("clip");
+    const float times[] = {0, 0.1f, 0.25f, 0.75f};
+    KeyEvents(clip, event, times, 4);
+    Array<int> events;
+    AnimationStateData settings(data);
+    AnimationState before(settings), after(settings);
+    TrackEntry& entry = before.setAnimation(0, clip, true);
+    dmSpine::UpdatePlayback(before, 0.05f);
+    before.apply(original);
+    dmSpine::SeekTrack(entry, 0.5f);
+    TrackEntry* current = ReloadTrack(after, restored, &entry, [&](uint64_t) { return &clip; });
+    after.setListener(RecordEvent, &events);
+    if (!current || current->getTrackTime() != 0.5f)
+        return 1;
+    dmSpine::UpdatePlayback(after, 0.01f);
+    after.apply(restored);
+    dmSpine::UpdatePlayback(after, 0.01f);
+    after.apply(restored);
+    if (events.size() == 2 && events[0] == 1 && events[1] == 2)
+        return 0;
+    fprintf(stderr, "Expected two events from the pending seek, got %zu\n", events.size());
+    return 1;
 }
 
 static void KeyTranslation(Animation& animation, float value)
@@ -166,7 +196,7 @@ static int TestReloadFade()
     before.setAnimation(0, a, true);
     before.apply(original);
     before.setAnimation(0, b, true).setMixDuration(1);
-    before.update(0.5f);
+    dmSpine::UpdatePlayback(before, 0.5f);
     before.apply(original);
     for (int pass = 0; pass < 3; ++pass)
     {
@@ -174,7 +204,7 @@ static int TestReloadFade()
         if (pass == 1)
         {
             before.setAnimation(0, b, true).setMixDuration(1);
-            before.update(0.125f);
+            dmSpine::UpdatePlayback(before, 0.125f);
             before.apply(original);
         }
         // Start another fade and reload before its first update. The previous
@@ -196,9 +226,9 @@ static int TestReloadFade()
             fprintf(stderr, "Reload changed the current entry or visible crossfade pose on pass %d\n", pass);
             return 1;
         }
-        before.update(0.01f);
+        dmSpine::UpdatePlayback(before, 0.01f);
         before.apply(original);
-        after.update(0.01f);
+        dmSpine::UpdatePlayback(after, 0.01f);
         after.apply(restored);
         float expected = original.getRootBone()->getPose().getX();
         float actual = restored.getRootBone()->getPose().getX();
@@ -211,10 +241,210 @@ static int TestReloadFade()
     return 0;
 }
 
+static void KeyRotation(Animation& animation, float start, float end)
+{
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    RotateTimeline* key = new RotateTimeline(2, 0, 0);
+    key->setFrame(0, 0, start);
+    key->setFrame(1, 1, end);
+    key->setLinear(0);
+    timelines.add(key);
+    animation.setTimelines(timelines, bones);
+    animation.setDuration(1);
+}
+
+// Compare the visible pose on the reload frame and every subsequent sample.
+// Matching just the next frame would miss a seek consumed during restoration.
+static int ComparePlayback(const char* name, AnimationState& before, Skeleton& original,
+                           AnimationState& after, Skeleton& restored)
+{
+    Array<int> expected, actual;
+    before.setListener(RecordEvent, &expected);
+    after.setListener(RecordEvent, &actual);
+    for (int i = 0; i <= 45; ++i)
+    {
+        if (i)
+        {
+            dmSpine::UpdatePlayback(before, 1.0f / 60);
+            before.apply(original);
+            dmSpine::UpdatePlayback(after, 1.0f / 60);
+            after.apply(restored);
+        }
+        BonePose& a = original.getRootBone()->getPose();
+        BonePose& b = restored.getRootBone()->getPose();
+        if (fabsf(a.getRotation() - b.getRotation()) > 0.001f || fabsf(a.getX() - b.getX()) > 0.001f ||
+            !(expected == actual))
+        {
+            fprintf(stderr, "%s frame %d: expected (x=%g, rotation=%g, events=%zu), got (%g, %g, %zu)\n",
+                    name, i, a.getX(), a.getRotation(), expected.size(), b.getX(), b.getRotation(), actual.size());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Fractional weights require rotation history even with no outgoing clip.
+// An upper track also depends on the lower track's pose at each sample.
+static int TestWeightedRotation(bool layered, bool reverse, int frames)
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton original(data), restored(data);
+    Animation base("base"), x("x"), turn("turn");
+    KeyRotation(base, 0, -60);
+    KeyTranslation(x, 0);
+    KeyRotation(turn, reverse ? 220 : 160, layered || reverse ? 160 : 220);
+    AnimationStateData settings(data);
+    AnimationState before(settings), after(settings);
+    if (layered)
+    {
+        before.setAnimation(0, base, false);
+        before.setAnimation(1, x, true);
+        before.apply(original);
+        before.setAnimation(1, turn, false).setMixDuration(1);
+    }
+    else
+    {
+        TrackEntry& entry = before.setAnimation(0, turn, false);
+        entry.setReverse(reverse);
+        entry.setAlpha(0.5f);
+    }
+    const int count = layered ? 2 : 1;
+    for (int i = 0; i < frames; ++i)
+    {
+        dmSpine::UpdatePlayback(before, 1.0f / 60);
+        before.apply(original);
+    }
+    dmSpine::AnimationReload reload;
+    for (int t = 0; t < count; ++t)
+    {
+        TrackEntry* entry = before.getTrack(t);
+        reload.Capture(entry, AnimationId);
+    }
+    auto find = [&](int, uint64_t id) { return id == 'b' ? &base : id == 'x' ? &x : &turn; };
+    reload.Restore(after, restored, find, [&]() { after.apply(restored); });
+    return ComparePlayback(layered ? "Moving base" : reverse ? "Reverse alpha" : "Partial alpha",
+                           before, original, after, restored);
+}
+
+// The previous entry still supplies the visible pose when a new fade is pending.
+static int TestSeekThenFade(bool backwards)
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton original(data), restored(data);
+    EventData event("step");
+    Animation a("a"), b("b");
+    Array<int> bones;
+    bones.add(0);
+    Array<Timeline*> timelines;
+    TranslateXTimeline* x = new TranslateXTimeline(2, 0, 0);
+    x->setFrame(0, 0, 0);
+    x->setFrame(1, 1, 100);
+    x->setLinear(0);
+    timelines.add(x);
+    EventTimeline* step = new EventTimeline(1);
+    step->setFrame(0, *new Event(0.5f, event));
+    timelines.add(step);
+    a.setTimelines(timelines, bones);
+    a.setDuration(1);
+    KeyTranslation(b, 0);
+    AnimationStateData settings(data);
+    AnimationState before(settings), after(settings);
+    TrackEntry& outgoing = before.setAnimation(0, a, true);
+    outgoing.setEventThreshold(1);
+    dmSpine::UpdatePlayback(before, backwards ? 0.75f : 0.25f);
+    before.apply(original);
+    dmSpine::SeekTrack(outgoing, 0.4f);
+    dmSpine::SeekTrack(outgoing, backwards ? 0.25f : 0.75f);
+    TrackEntry& incoming = before.setAnimation(0, b, false);
+    incoming.setMixDuration(1);
+    auto find = [&](uint64_t id) { return id == 'a' ? &a : &b; };
+    Skeleton intermediate(data);
+    AnimationState reloaded(settings);
+    TrackEntry* head = ReloadTrack(reloaded, intermediate, &incoming, find);
+    if (!head || !head->getMixingFrom() || head->getMixingFrom()->getTrackTime() != outgoing.getTrackTime() ||
+        original.getRootBone()->getPose().getX() != intermediate.getRootBone()->getPose().getX())
+    {
+        fprintf(stderr, "Reload lost the outgoing pose or its requested cursor\n");
+        return 1;
+    }
+    ReloadTrack(after, restored, head, find);
+    return ComparePlayback(backwards ? "Rewind then fade" : "Seek then fade", before, original, after, restored);
+}
+
+// A pooled entry must not inherit the previous animation's pending seek.
+static int TestEntryReuse()
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton skeleton(data);
+    Animation a("a");
+    KeyRotation(a, 0, 90);
+    AnimationStateData settings(data);
+    AnimationState state(settings);
+    for (int i = 0; i < 32; ++i)
+    {
+        TrackEntry& entry = state.setAnimation(0, a, false);
+        if (dmSpine::EntryPlayback::Get(entry))
+            return 1;
+        dmSpine::UpdatePlayback(state, 0.1f);
+        state.apply(skeleton);
+        dmSpine::SeekTrack(entry, 0.6f);
+        state.clearTrack(0);
+    }
+    return 0;
+}
+
+static int TestReloadRotation(float startAngle, float endAngle)
+{
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    Skeleton original(data), restored(data);
+    Animation a("a"), b("b");
+    KeyRotation(a, 0, 0);
+    KeyRotation(b, startAngle, endAngle);
+    AnimationStateData settings(data);
+    AnimationState before(settings), after(settings);
+    before.setAnimation(0, a, true);
+    before.apply(original);
+    TrackEntry& entry = before.setAnimation(0, b, false);
+    entry.setMixDuration(1);
+    for (int i = 0; i < 30; ++i)
+    {
+        dmSpine::UpdatePlayback(before, 1.0f / 60);
+        before.apply(original);
+    }
+
+    // At halfway the target has crossed 180 degrees. A fresh shortest-path
+    // decision would put the bone on the opposite side for the rest of the fade.
+    ReloadTrack(after, restored, &entry, [&](uint64_t id) { return id == 'a' ? &a : &b; });
+    return ComparePlayback("Rotating fade", before, original, after, restored);
+}
+
 int main()
 {
     int failures = TestReverseEvents();
     failures += TestReloadEvents();
+    failures += TestReloadPendingSeek();
     failures += TestReloadFade();
+    failures += TestEntryReuse();
+    failures += TestSeekThenFade(false);
+    failures += TestSeekThenFade(true);
+    // Probe both sides of the first thinning pass, mid-fade and after it ends.
+    const int reloadFrames[] = {1, 8, 9, 30, 59, 75};
+    for (int frames : reloadFrames)
+    {
+        failures += TestWeightedRotation(false, false, frames);
+        failures += TestWeightedRotation(false, true, frames);
+        failures += TestWeightedRotation(true, false, frames);
+    }
+    failures += TestReloadRotation(160, 220);
+    failures += TestReloadRotation(-160, -220);
+    // This turn crosses zero before crossing 180. Sampling just its
+    // endpoints would miss the direction change.
+    failures += TestReloadRotation(-20, 430);
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

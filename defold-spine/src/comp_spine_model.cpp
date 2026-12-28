@@ -1107,7 +1107,7 @@ namespace dmSpine
             component.m_World = go_world * local;
 
             // docs: http://esotericsoftware.com/spine-runtime-skeletons
-            component.m_AnimationStateInstance->update(dt);
+            UpdatePlayback(*component.m_AnimationStateInstance, dt);
             ApplyAnimations(&component);
             if (!component.m_SkeletonInstance)
                 continue;
@@ -2155,7 +2155,7 @@ namespace dmSpine
             float duration = track->m_AnimationInstance->getAnimationEnd() - track->m_AnimationInstance->getAnimationStart();
             float t = unit_0_1 * duration;
 
-            track->m_AnimationInstance->setTrackTime(t);
+            SeekTrack(*track->m_AnimationInstance, t);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (params.m_PropertyId == PROP_PLAYBACK_RATE)

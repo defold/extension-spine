@@ -14,6 +14,10 @@ local function test_pending_events(target, is_gui, done)
 	end
 	cancel(target)
 	play(target, "walk", once, { playback_rate = 0 }, function()
+		if #received > 0 then
+			table.insert(received, "seek")
+			return
+		end
 		table.insert(received, "reload")
 		resource.set(scene, resource.load(scene))
 		play(target, "shoot", once, { track = 4, playback_rate = 0 }, unexpected)
@@ -21,8 +25,21 @@ local function test_pending_events(target, is_gui, done)
 		timer.delay(0, false, function()
 			local order = table.concat(received, ",")
 			assert(order == "reload,done,footstep", "Unexpected reload notifications: " .. order)
-			cancel(target)
-			done()
+			-- Seek across the second footstep and reload twice before
+			-- the next update. Neither reload may consume the event.
+			if is_gui then
+				gui.set_spine_cursor(target, 0.75)
+			else
+				go.set(target, "cursor", 0.75)
+			end
+			resource.set(scene, resource.load(scene))
+			resource.set(scene, resource.load(scene))
+			assert(#received == 3, "Reload dispatched a pending seek synchronously")
+			timer.delay(0, false, function()
+				assert(table.concat(received, ",") == order .. ",seek", "Lost or repeated the seek footstep")
+				cancel(target)
+				done()
+			end)
 		end)
 	end)
 	play(target, "shoot", once, { track = 2, offset = 1, playback_rate = 0 }, function(self, id, gui_id)

@@ -100,7 +100,7 @@ namespace dmSpine
                 return 0;
             };
             state.setTimeScale(m_TimeScale);
-            m_Animations.Restore(state, find, apply_pose);
+            m_Animations.Restore(state, *m_Instance.m_SkeletonInstance, find, apply_pose);
             for (uint32_t i = 0; i < m_Saved.Size(); ++i)
             {
                 Track& track = m_Saved[i];

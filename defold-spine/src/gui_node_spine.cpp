@@ -595,7 +595,7 @@ bool SetCursor(dmGui::HScene scene, dmGui::HNode hnode, float cursor, int32_t tr
     float duration = targetTrack->m_AnimationInstance->getAnimationEnd() - targetTrack->m_AnimationInstance->getAnimationStart();
     float t = unit_0_1 * duration;
 
-    targetTrack->m_AnimationInstance->setTrackTime(t);
+    SeekTrack(*targetTrack->m_AnimationInstance, t);
     return true;
 }
 
@@ -1326,7 +1326,7 @@ static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
 
     if (anyTrackPlaying)
     {
-        node->m_AnimationStateInstance->update(anim_dt);
+        UpdatePlayback(*node->m_AnimationStateInstance, anim_dt);
         node->ApplyAnimationState(node->m_AnimationTracks);
         if (!node->m_SkeletonInstance)
             return;
