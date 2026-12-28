@@ -77,10 +77,72 @@ static int TestBatch(int first_count, int second_count, int expected_commands)
     return 1;
 }
 
+// A default-skin attachment can remain on the slot when a skin-required
+// bone becomes inactive. Its old world transform must no longer clip the art.
+static int TestInactiveClip()
+{
+    using namespace spine;
+    TextureRegion texture;
+    SkeletonData data;
+    BoneData* root = new BoneData(0, "root", 0);
+    BoneData* bone = new BoneData(1, "mask", root);
+    bone->setSkinRequired(true);
+    data.getBones().add(root);
+    data.getBones().add(bone);
+    SlotData* mask = new SlotData(0, "mask", *bone);
+    SlotData* art = new SlotData(1, "art", *root);
+    mask->setAttachmentName("clip");
+    art->setAttachmentName("quad");
+    data.getSlots().add(mask);
+    data.getSlots().add(art);
+    Skin* base = new Skin("default");
+    Skin* extra = new Skin("extra");
+    extra->getBones().add(bone);
+    data.setDefaultSkin(base);
+    data.getSkins().add(base);
+    data.getSkins().add(extra);
+
+    ClippingAttachment* clip = new ClippingAttachment("clip");
+    clip->setEndSlot(art);
+    clip->setWorldVerticesLength(8);
+    const float vertices[] = {30, 30, 30, 50, 50, 50, 50, 30};
+    for (float v : vertices)
+        clip->getVertices().add(v);
+    base->setAttachment(0, "clip", clip);
+    Sequence* sequence = new Sequence(1, false);
+    sequence->getRegions()[0] = &texture;
+    RegionAttachment* quad = new RegionAttachment("quad", sequence);
+    quad->setWidth(10);
+    quad->setHeight(10);
+    quad->updateSequence();
+    base->setAttachment(1, "quad", quad);
+
+    Skeleton skeleton(data);
+    SkeletonRenderer renderer;
+    skeleton.setSkin(extra);
+    skeleton.setupPoseSlots();
+    skeleton.getSlots()[0]->getPose().getColor().a = 0;
+    skeleton.updateWorldTransform(Physics_None);
+    if (renderer.render(skeleton))
+    {
+        fprintf(stderr, "Transparent clipping slot on an active bone must still clip\n");
+        return 1;
+    }
+    skeleton.setSkin(base);
+    skeleton.setupPoseSlots();
+    skeleton.updateWorldTransform(Physics_None);
+    RenderCommand* cmd = renderer.render(skeleton);
+    if (cmd && cmd->numIndices == 6)
+        return 0;
+    fprintf(stderr, "Inactive clipping bone hid the quad\n");
+    return 1;
+}
+
 int main()
 {
     int failures = TestBatch(0, 3, 1);
     failures += TestBatch(32768, 32768, 1);
     failures += TestBatch(32768, 32769, 2);
+    failures += TestInactiveClip();
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

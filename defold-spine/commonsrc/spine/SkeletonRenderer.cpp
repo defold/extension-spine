@@ -144,8 +144,8 @@ RenderCommand *SkeletonRenderer::render(Skeleton &skeleton) {
 			continue;
 		}
 
-		// Early out if the slot color is 0 or the bone is not active
-		if ((slot.getAppliedPose().getColor().a == 0 || !slot.getBone().isActive()) && !attachment->getRTTI().isExactly(ClippingAttachment::rtti)) {
+		// An invisible mask can still clip, but inactive bones have no current transform.
+		if (!slot.getBone().isActive() || (slot.getAppliedPose().getColor().a == 0 && !attachment->getRTTI().isExactly(ClippingAttachment::rtti))) {
 			clipper.clipEnd(slot);
 			continue;
 		}
