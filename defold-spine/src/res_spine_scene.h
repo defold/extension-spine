@@ -6,6 +6,7 @@
 #include <dmsdk/resource/resource.h>
 
 #include <spine/Attachment.h>
+#include <spine/AnimationState.h>
 #include <spine/AnimationStateData.h>
 #include <spine/Atlas.h>
 #include <spine/SkeletonData.h>
@@ -14,7 +15,6 @@
 
 namespace spine
 {
-    class AnimationState;
     class Skeleton;
 }
 
@@ -67,8 +67,31 @@ namespace dmSpine
         SpineSceneInstance*    m_DeferredRelease;
 
         SpineSceneInstance();
-        void ApplyAnimationState();
         void ReleaseInstance();
+
+        // A Lua callback can replace the scene while Spine is still delivering
+        // events. Keep the original entries alive only until this queue drains.
+        template <typename Track>
+        void ApplyAnimationState(dmArray<Track>& tracks)
+        {
+            SpineSceneInstance deferred;
+            m_DeferredRelease = &deferred;
+            m_AnimationStateInstance->apply(*m_SkeletonInstance);
+            m_DeferredRelease = 0;
+            if (deferred.m_AnimationStateInstance)
+            {
+                for (uint32_t i = 0; i < tracks.Size(); ++i)
+                    tracks[i].m_QueuedEntry = 0;
+                deferred.ReleaseInstance();
+            }
+        }
+
+        template <typename Track>
+        spine::TrackEntry* GetQueuedEntry(const Track& track) const
+        {
+            // A second reload from the same queue must keep the original source.
+            return m_DeferredRelease ? track.m_AnimationInstance : track.m_QueuedEntry;
+        }
     };
 
     // The resource pointer is stable across recreates. Only m_Data changes.

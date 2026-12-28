@@ -13,7 +13,6 @@
 #include "comp_spine_model.h"
 #include "res_spine_scene.h"
 #include "spine_skin_utils.h"
-#include "spine_animation_reload.h"
 
 #include <spine/Animation.h>
 #include <spine/AnimationState.h>
@@ -439,57 +438,12 @@ namespace dmSpine
         return &component->m_AnimationTracks[track_index];
     }
 
-    static void DestroyDeferredCallbacks(SpineModelComponent* component)
-    {
-        for (uint32_t i = 0; i < component->m_DeferredCallbacks.Size(); ++i)
-        {
-            dmScript::DestroyCallback(component->m_DeferredCallbacks[i]);
-        }
-        component->m_DeferredCallbacks.SetSize(0);
-    }
-
-    static void DestroyOrDeferCallback(SpineModelComponent* component, dmScript::LuaCallbackInfo* callback)
-    {
-        if (!callback)
-            return;
-
-        // A callback can replace or cancel its own track while it is running. Keep
-        // its Lua userdata alive until RunTrackCallback() has finished teardown.
-        if (component->m_CallbackInvocationDepth == 0)
-        {
-            dmScript::DestroyCallback(callback);
-            return;
-        }
-
-        if (component->m_DeferredCallbacks.Full())
-        {
-            component->m_DeferredCallbacks.SetCapacity(component->m_DeferredCallbacks.Capacity() + 4);
-        }
-        component->m_DeferredCallbacks.Push(callback);
-    }
-
-    static void ClearCompletionCallback(SpineModelComponent* component, SpineAnimationTrack* track)
-    {
-        if (track->m_CallbackInfo)
-        {
-            dmScript::LuaCallbackInfo* callback = track->m_CallbackInfo;
-            track->m_CallbackInfo = 0x0;
-            DestroyOrDeferCallback(component, callback);
-        }
-    }
-
     static void RunComponentTrackCallback(SpineModelComponent* component, dmScript::LuaCallbackInfo* callback,
         const dmDDF::Descriptor* desc, const char* data, const dmMessage::URL* sender)
     {
-        ++component->m_CallbackInvocationDepth;
+        component->m_Callbacks.Begin();
         RunTrackCallback(callback, desc, data, sender);
-        assert(component->m_CallbackInvocationDepth > 0);
-        --component->m_CallbackInvocationDepth;
-
-        if (component->m_CallbackInvocationDepth == 0)
-        {
-            DestroyDeferredCallbacks(component);
-        }
+        component->m_Callbacks.End();
     }
 
     static spine::Property PropertyType(spine::PropertyId id)
@@ -555,7 +509,7 @@ namespace dmSpine
     {
         for (uint32_t i = 0; i < component->m_AnimationTracks.Size(); ++i)
         {
-            ClearCompletionCallback(component, &component->m_AnimationTracks[i]);
+            component->m_Callbacks.Release(component->m_AnimationTracks[i].m_CallbackInfo);
             component->m_AnimationTracks[i].m_AnimationInstance = 0;
         }
         component->m_AnimationTracks.SetSize(0);
@@ -604,10 +558,11 @@ namespace dmSpine
         }
         SpineAnimationTrack& track = component->m_AnimationTracks[track_index];
 
-        ClearCompletionCallback(component, &track);
+        component->m_Callbacks.Release(track.m_CallbackInfo);
 
         track.m_AnimationId = animation_id;
         track.m_AnimationInstance = &component->m_AnimationStateInstance->setAnimation(track_index, *animation, loop);
+        track.m_QueuedEntry = 0;
 
         track.m_Playback = playback;
         track.m_AnimationInstance->setTimeScale(playback_rate);
@@ -697,7 +652,7 @@ namespace dmSpine
 
         component->m_AnimationStateInstance->clearTrack(track->m_AnimationInstance->getTrackIndex());
 
-        ClearCompletionCallback(component, track);
+        component->m_Callbacks.Release(track->m_CallbackInfo);
         track->m_AnimationInstance = nullptr;
     }
 
@@ -745,18 +700,12 @@ namespace dmSpine
 
         if (track.m_CallbackInfo)
         {
-            uint32_t id = track.m_CallbackId;
-            RunComponentTrackCallback(component, track.m_CallbackInfo, dmGameSystemDDF::SpineAnimationDone::m_DDFDescriptor, (const char*)&message, &sender);
-            // If, in a Lua callback, the user calls spine.play_anim(),
-            // it will destroy the current callback and create a new one (if specified).
-            // Therefore, we need to check whether we are going to remove the same callback
-            // that we are running. If not, it has already been removed.
-            SpineAnimationTrack* current = GetTrackFromIndex(component, message.m_Track - 1);
-            if (current && current->m_AnimationInstance == entry && id == current->m_CallbackId)
-            {
-                ClearCompletionCallback(component, current);
-            }
-
+            // Lua may reload the scene or start another animation. The finished
+            // callback belongs to this invocation, never to the restored track.
+            dmScript::LuaCallbackInfo* callback = track.m_CallbackInfo;
+            track.m_CallbackInfo = 0;
+            RunComponentTrackCallback(component, callback, dmGameSystemDDF::SpineAnimationDone::m_DDFDescriptor, (const char*)&message, &sender);
+            component->m_Callbacks.Release(callback);
         }
         else
         {
@@ -825,7 +774,7 @@ namespace dmSpine
         // A Lua callback can replace or cancel this track while Spine is
         // draining events queued for the previous entry in the same frame.
         SpineAnimationTrack* track = GetTrackFromIndex(component, entry->getTrackIndex());
-        if (!track || track->m_AnimationInstance != entry)
+        if (!AcceptTrackEvent(track, entry, type))
             return;
 
         switch (type)
@@ -836,12 +785,12 @@ namespace dmSpine
                     SendAnimationDone(component, state, entry, event);
 
                 track = GetTrackFromIndex(component, entry->getTrackIndex());
-                if (track && track->m_AnimationInstance == entry && IsPingPong(track->m_Playback))
-                    entry->setReverse(!entry->getReverse());
+                if (AcceptTrackEvent(track, entry, type) && IsPingPong(track->m_Playback))
+                    track->m_AnimationInstance->setReverse(!track->m_AnimationInstance->getReverse());
                 break;
             }
             case spine::EventType_Dispose:
-                ClearCompletionCallback(component, track);
+                component->m_Callbacks.Release(track->m_CallbackInfo);
                 track->m_AnimationInstance = nullptr;
                 break;
             case spine::EventType_Event:
@@ -893,14 +842,11 @@ namespace dmSpine
     {
         SpineModelComponent* component = world->m_Components.Get(index);
         DeleteGOBones(component);
-        assert(component->m_CallbackInvocationDepth == 0);
         ClearAnimationTrackBindings(component);
-        DestroyDeferredCallbacks(component);
         // If we're going to use memset, then we should explicitly clear pose and instance arrays.
         component->m_BoneInstances.SetCapacity(0);
         component->m_BoneInstanceIds.SetCapacity(0);
         component->m_AnimationTracks.SetCapacity(0);
-        component->m_DeferredCallbacks.SetCapacity(0);
         component->m_ScriptValues.SetCapacity(0);
         if (component->m_Material)
         {
@@ -1094,7 +1040,7 @@ namespace dmSpine
         if (component->m_UsesAdditive)
             ResetAdditiveProperties(component);
         component->m_CheckScriptValues = !component->m_ScriptValues.Empty();
-        component->ApplyAnimationState();
+        component->ApplyAnimationState(component->m_AnimationTracks);
         ForgetReplacedScriptValues(component);
     }
 
@@ -1858,7 +1804,6 @@ namespace dmSpine
             SpineAnimationTrack& track = component->m_AnimationTracks[message->m_Track - 1];
             track.m_Listener = *sender;
             track.m_Context = L;
-            track.m_CallbackId++;
             track.m_CallbackInfo = callback_info;
         }
         return result;
@@ -1903,18 +1848,6 @@ namespace dmSpine
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    struct ReloadTrackState
-    {
-        uint32_t                   m_TrackIndex;
-        ReloadTrackRange           m_Entries;
-        dmhash_t                   m_AnimationId;
-        dmGameObject::Playback     m_Playback;
-        dmMessage::URL             m_Listener;
-        lua_State*                 m_Context;
-        dmScript::LuaCallbackInfo* m_CallbackInfo;
-        uint32_t                   m_CallbackId;
-    };
-
     struct ReloadIKTargetState
     {
         dmhash_t                m_ConstraintHash;
@@ -1931,51 +1864,6 @@ namespace dmSpine
         if (values.Full())
             values.OffsetCapacity(capacity_increment);
         values.Push(value);
-    }
-
-    static void CaptureReloadTracks(SpineModelComponent* component, dmArray<ReloadTrackState>& track_states,
-                                    spine::Array<ReloadTrackEntryState>& entry_states)
-    {
-        for (uint32_t track_index = 0; track_index < component->m_AnimationTracks.Size(); ++track_index)
-        {
-            SpineAnimationTrack& track = component->m_AnimationTracks[track_index];
-            if (!track.m_AnimationInstance)
-            {
-                ClearCompletionCallback(component, &track);
-                continue;
-            }
-
-            ReloadTrackState track_state;
-            memset(&track_state, 0, sizeof(track_state));
-            track_state.m_TrackIndex = track_index;
-            track_state.m_Entries = CaptureReloadTrack(track.m_AnimationInstance, entry_states, dmHashString64);
-            track_state.m_AnimationId = track.m_AnimationId;
-            track_state.m_Playback = track.m_Playback;
-            track_state.m_Listener = track.m_Listener;
-            track_state.m_Context = track.m_Context;
-            track_state.m_CallbackInfo = track.m_CallbackInfo;
-            track_state.m_CallbackId = track.m_CallbackId;
-
-            PushReloadValue(track_states, track_state);
-
-            // Ownership is transferred to track_state. The old AnimationState
-            // may emit Dispose while it is deleted and must not destroy it.
-            track.m_CallbackInfo = 0;
-            track.m_AnimationInstance = 0;
-        }
-        component->m_AnimationTracks.SetSize(0);
-    }
-
-    static void DestroyReloadCallbacks(dmArray<ReloadTrackState>& track_states)
-    {
-        for (uint32_t i = 0; i < track_states.Size(); ++i)
-        {
-            if (track_states[i].m_CallbackInfo)
-            {
-                dmScript::DestroyCallback(track_states[i].m_CallbackInfo);
-                track_states[i].m_CallbackInfo = 0;
-            }
-        }
     }
 
     static void CaptureReloadIKTargets(SpineModelComponent* component, dmArray<ReloadIKTargetState>& states)
@@ -2013,82 +1901,6 @@ namespace dmSpine
             PushReloadValue(states, state);
         }
         ClearIKTargetBindings(component);
-    }
-
-    static spine::Animation* FindReloadAnimation(SpineModelComponent* component, dmhash_t animation_id)
-    {
-        uint32_t index = FindAnimationIndex(component, animation_id);
-        if (index == INVALID_ANIMATION_INDEX)
-            return 0;
-
-        spine::Array<spine::Animation*>& animations = component->m_SceneData->m_Skeleton->getAnimations();
-        return index < animations.size() ? animations[index] : 0;
-    }
-
-    static SpineAnimationTrack* CreateReloadTrackBinding(SpineModelComponent* component, uint32_t track_index)
-    {
-        if (track_index >= component->m_AnimationTracks.Capacity())
-            component->m_AnimationTracks.SetCapacity(track_index + 4);
-
-        while (track_index >= component->m_AnimationTracks.Size())
-        {
-            SpineAnimationTrack empty_track;
-            memset(&empty_track, 0, sizeof(empty_track));
-            dmMessage::ResetURL(&empty_track.m_Listener);
-            component->m_AnimationTracks.Push(empty_track);
-        }
-        return &component->m_AnimationTracks[track_index];
-    }
-
-    static void IgnoreReloadSpineEvent(spine::AnimationState* state, spine::EventType type,
-                                       spine::TrackEntry* entry, spine::Event* event, void* user_data)
-    {
-        (void)state;
-        (void)type;
-        (void)entry;
-        (void)event;
-        (void)user_data;
-    }
-
-    static void RestoreReloadTracks(SpineModelComponent* component, dmArray<ReloadTrackState>& track_states,
-                                    const spine::Array<ReloadTrackEntryState>& entry_states, float animation_state_time_scale)
-    {
-        component->m_AnimationStateInstance->setTimeScale(animation_state_time_scale);
-        component->m_AnimationStateInstance->setListener(IgnoreReloadSpineEvent, 0);
-
-        for (uint32_t track_state_index = 0; track_state_index < track_states.Size(); ++track_state_index)
-        {
-            ReloadTrackState& track_state = track_states[track_state_index];
-            auto find = [&](dmhash_t id) {
-                spine::Animation* animation = FindReloadAnimation(component, id);
-                if (!animation)
-                    dmLogWarning("Spine animation '%s' on track %u no longer exists after reload",
-                                 dmHashReverseSafe64(id), track_state.m_TrackIndex + 1);
-                return animation;
-            };
-            spine::TrackEntry* current_entry = RestoreReloadTrack(*component->m_AnimationStateInstance, track_state.m_TrackIndex,
-                                                                 track_state.m_Entries, entry_states, find);
-            if (!current_entry)
-                continue;
-
-            SpineAnimationTrack* track = CreateReloadTrackBinding(component, track_state.m_TrackIndex);
-            track->m_AnimationInstance = current_entry;
-            track->m_AnimationId = track_state.m_AnimationId ? track_state.m_AnimationId
-                                                             : entry_states[track_state.m_Entries.m_FirstEntry].m_AnimationId;
-            track->m_Playback = track_state.m_Playback;
-            track->m_Listener = track_state.m_Listener;
-            track->m_Context = track_state.m_Context;
-            track->m_CallbackInfo = track_state.m_CallbackInfo;
-            track->m_CallbackId = track_state.m_CallbackId;
-            track_state.m_CallbackInfo = 0;
-        }
-
-        // Recreate the current pose before the next update, without callbacks.
-        ApplyAnimations(component);
-        component->m_AnimationStateInstance->setListener(SpineEventListener, component);
-        component->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
-
-        DestroyReloadCallbacks(track_states);
     }
 
     static void RestoreReloadIKTargets(SpineModelComponent* component, const dmArray<ReloadIKTargetState>& states)
@@ -2136,20 +1948,14 @@ namespace dmSpine
 
         dmArray<dmhash_t> skin_ids;
         CaptureSkinIds(component->m_Skin, skin_ids);
-        const float animation_state_time_scale = component->m_AnimationStateInstance
-            ? component->m_AnimationStateInstance->getTimeScale()
-            : 1.0f;
-        dmArray<ReloadTrackState> track_states;
-        spine::Array<ReloadTrackEntryState> entry_states;
+        TrackReload<SpineAnimationTrack> tracks(*component, component->m_AnimationTracks, component->m_Callbacks);
         dmArray<ReloadIKTargetState> ik_states;
-        CaptureReloadTracks(component, track_states, entry_states);
         CaptureReloadIKTargets(component, ik_states);
 
         component->ReleaseInstance();
         ScheduleBoneRebuild(component);
         if (!SetupComponentFromScene(world, component, spine_scene, false, false))
         {
-            DestroyReloadCallbacks(track_states);
             return false;
         }
 
@@ -2159,7 +1965,8 @@ namespace dmSpine
             dmLogWarning("Keeping the configured Spine skin after reload because skin '%s' no longer exists",
                          dmHashReverseSafe64(missing));
 
-        RestoreReloadTracks(component, track_states, entry_states, animation_state_time_scale);
+        tracks.Restore(SpineEventListener, component, [&]() { ApplyAnimations(component); });
+        component->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
         RestoreReloadIKTargets(component, ik_states);
         return true;
     }

@@ -85,6 +85,15 @@ static uint64_t AnimationId(const char* name)
     return name[0];
 }
 
+template <typename FindAnimation>
+static TrackEntry* ReloadTrack(AnimationState& state, Skeleton& skeleton, TrackEntry* source, FindAnimation find)
+{
+    dmSpine::AnimationReload reload;
+    reload.Capture(source, AnimationId);
+    reload.Restore(state, [&](int, uint64_t id) { return find(id); }, [&]() { state.apply(skeleton); });
+    return state.getTrack(0);
+}
+
 static int TestReloadEvents()
 {
     SkeletonData data;
@@ -107,14 +116,13 @@ static int TestReloadEvents()
             before.update(dt);
             before.apply(skeleton);
         }
-        Array<dmSpine::ReloadTrackEntryState> entries;
-        dmSpine::ReloadTrackRange range = dmSpine::CaptureReloadTrack(&entry, entries, AnimationId);
         Array<int> log;
+        Skeleton restored(data);
         AnimationState after(settings);
+        ReloadTrack(after, restored, &entry, [&](uint64_t) { return &clip; });
         after.setListener(RecordEvent, &log);
-        dmSpine::RestoreReloadTrack(after, 0, range, entries, [&](uint64_t) { return &clip; });
         after.update(0.01f);
-        after.apply(skeleton);
+        after.apply(restored);
         if (dt ? log.size() != 0 : (log.size() != 1 || log[0] != 0))
         {
             fprintf(stderr, "Unexpected events on first update after reload at %g\n", entry.getTrackTime());
@@ -122,7 +130,7 @@ static int TestReloadEvents()
         }
         log.clear();
         after.update(0.11f);
-        after.apply(skeleton);
+        after.apply(restored);
         int next_event = entry.getAnimationTime() < 0.1f ? 1 : 2;
         if (log.size() != 1 || log[0] != next_event)
         {
@@ -149,7 +157,7 @@ static int TestReloadFade()
 {
     SkeletonData data;
     data.getBones().add(new BoneData(0, "root", 0));
-    Skeleton original(data), restored(data);
+    Skeleton original(data);
     Animation a("a"), b("b");
     KeyTranslation(a, 0);
     KeyTranslation(b, 100);
@@ -160,23 +168,32 @@ static int TestReloadFade()
     before.setAnimation(0, b, true).setMixDuration(1);
     before.update(0.5f);
     before.apply(original);
-    for (int pass = 0; pass < 2; ++pass)
+    for (int pass = 0; pass < 3; ++pass)
     {
         // Interrupt the fade by playing the current animation again.
-        if (pass)
+        if (pass == 1)
         {
             before.setAnimation(0, b, true).setMixDuration(1);
             before.update(0.125f);
             before.apply(original);
         }
-        Array<dmSpine::ReloadTrackEntryState> entries;
-        dmSpine::ReloadTrackRange range = dmSpine::CaptureReloadTrack(before.getTracks()[0], entries, AnimationId);
+        // Start another fade and reload before its first update. The previous
+        // mix must still be visible on the freshly created skeleton.
+        if (pass == 2)
+            before.setAnimation(0, a, true).setMixDuration(1);
+        Skeleton restored(data);
         AnimationState after(settings);
         auto find = [&](uint64_t id) { return id == 'a' ? &a : &b; };
-        TrackEntry* current = dmSpine::RestoreReloadTrack(after, 0, range, entries, find);
+        TrackEntry* current = ReloadTrack(after, restored, before.getTracks()[0], find);
         if (!current || !current->getMixingFrom() || (pass && !current->getMixingFrom()->getMixingFrom()))
         {
             fprintf(stderr, "Lost mixing chain on reload\n");
+            return 1;
+        }
+        if (current != after.getTracks()[0] || current->wasApplied() != before.getTracks()[0]->wasApplied() ||
+            restored.getRootBone()->getPose().getX() != original.getRootBone()->getPose().getX())
+        {
+            fprintf(stderr, "Reload changed the current entry or visible crossfade pose on pass %d\n", pass);
             return 1;
         }
         before.update(0.01f);

@@ -28,6 +28,7 @@
 
 #include "res_spine_model.h"
 #include "res_spine_scene.h"
+#include "spine_track_bindings.h"
 #include <spine/Property.h>
 
 namespace spine
@@ -46,13 +47,13 @@ namespace dmSpine
 
     struct SpineAnimationTrack {
         spine::TrackEntry*                      m_AnimationInstance;
+        spine::TrackEntry*                      m_QueuedEntry;
         dmhash_t                                m_AnimationId;
         dmGameObject::Playback                  m_Playback;
         dmMessage::URL                          m_Listener;
         lua_State*                              m_Context;
 
         dmScript::LuaCallbackInfo*              m_CallbackInfo;
-        uint32_t                                m_CallbackId;
     };
 
     struct IKTarget
@@ -77,7 +78,7 @@ namespace dmSpine
         dmVMath::Matrix4                        m_World;
         SpineModelResource*                     m_Resource;
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
-        dmArray<dmScript::LuaCallbackInfo*>     m_DeferredCallbacks;
+        TrackCallbacks                          m_Callbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
@@ -91,7 +92,6 @@ namespace dmSpine
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
         dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
-        uint32_t                                m_CallbackInvocationDepth;
         uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
         uint16_t                                m_ComponentIndex;
         uint8_t                                 m_Enabled : 1;

@@ -33,10 +33,10 @@ struct GuiIKTarget
 struct GuiSpineAnimationTrack 
 {
     spine::TrackEntry*                      m_AnimationInstance;
+    spine::TrackEntry*                      m_QueuedEntry;
     dmhash_t                                m_AnimationId;
     dmGui::Playback                         m_Playback;
     dmScript::LuaCallbackInfo*              m_CallbackInfo;
-    uint32_t                                m_CallbackId;
 };
 
 bool        SetScene(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_scene);

@@ -70,6 +70,10 @@ function update(self, dt)
 end
 
 function on_message(self, message_id, message, sender)
+	if message_id == hash("test_callback_reload") then
+		require("examples.basic_animation.reload_regression").test_gui(self.spine_node)
+		return
+	end
 	pprint("GUI message", message_id, message)
 end
 

@@ -28,6 +28,7 @@ local AUTOMATION_LOAD_COMMAND = "extension_spine.load_example"
 local AUTOMATION_EXERCISE_COMMAND = "extension_spine.exercise_current"
 
 local automation_exercise_receivers = {
+	basic_animation_proxy = "basic_animation:/go#basic_animation",
 	gui_mix_skins_proxy = "gui_mix_skins:/go_gui#main",
 	gui_spine_demo_proxy = "gui_spine_demo:/go_gui#main",
 	swap_spinescene_proxy = "swap_spinescene:/root#controller",

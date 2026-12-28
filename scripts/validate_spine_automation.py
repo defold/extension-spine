@@ -456,6 +456,7 @@ def exercise_basic(game: Any, log_start: int, timeout: float) -> dict[str, Any]:
         if started:
             receipts.append(dict(game.key("KEY_B", wait="released")))
 
+    game.command(EXERCISE_CURRENT_COMMAND, {}, timeout=timeout)
     expected_logs = (
         "GO IK mode: fixed",
         "GO IK mode: follow",
@@ -470,6 +471,11 @@ def exercise_basic(game: Any, log_start: int, timeout: float) -> dict[str, Any]:
         "GUI callback",
         "GO animation cancelled on track 1",
         "GUI animation cancelled on track 1",
+        "Model first events after reload passed",
+        "GO and GUI pending reload events passed",
+        "GO and GUI completion cleanup passed",
+        "GUI pose restored during reload passed",
+        "GO and GUI callback reload passed",
     )
     observed = wait_for_log_tokens(game, log_start, expected_logs, timeout=min(timeout, 12.0))
     return {

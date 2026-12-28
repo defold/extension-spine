@@ -11,12 +11,22 @@
 
 namespace dmSpine
 {
-    // One contiguous range per track. Only values and animation IDs survive
-    // destruction of the scene generation, never pointers to its animations.
+    // Forward only notifications already queued for a surviving track. An old
+    // entry's disposal must never clear the binding for the new generation.
+    template <typename Track>
+    static inline bool AcceptTrackEvent(const Track* track, spine::TrackEntry* entry, spine::EventType type)
+    {
+        if (!track || !track->m_AnimationInstance)
+            return false;
+        return track->m_AnimationInstance == entry ||
+               (track->m_QueuedEntry == entry && (type == spine::EventType_Event || type == spine::EventType_Complete));
+    }
+
     struct ReloadTrackRange
     {
         size_t m_FirstEntry;
         size_t m_EntryCount;
+        int    m_TrackIndex;
     };
 
     struct ReloadTrackEntryState
@@ -112,9 +122,10 @@ namespace dmSpine
     }
 
     template <typename Hash>
-    static inline ReloadTrackRange CaptureReloadTrack(spine::TrackEntry* current, spine::Array<ReloadTrackEntryState>& entries, Hash hash)
+    static inline ReloadTrackRange CaptureReloadTrack(spine::TrackEntry* current,
+                                                     spine::Array<ReloadTrackEntryState>& entries, Hash hash)
     {
-        ReloadTrackRange range = {entries.size(), 0};
+        ReloadTrackRange range = {entries.size(), 0, current->getTrackIndex()};
         for (spine::TrackEntry* entry = current; entry; entry = entry->getMixingFrom())
         {
             entries.add(CaptureReloadTrackEntry(entry, hash(entry->getAnimation().getName().buffer())));
@@ -123,27 +134,69 @@ namespace dmSpine
         return range;
     }
 
+    // Consume the chain oldest first. A new crossfade can have a pending
+    // head above the pose still on screen. Leave pending entries in the
+    // range until after the silent apply.
     template <typename FindAnimation>
-    static inline spine::TrackEntry* RestoreReloadTrack(spine::AnimationState& state, uint32_t index, ReloadTrackRange range,
-                                                       const spine::Array<ReloadTrackEntryState>& entries, FindAnimation find)
+    static inline void RestoreReloadTrack(spine::AnimationState& state, ReloadTrackRange& range,
+                                          const spine::Array<ReloadTrackEntryState>& entries,
+                                          bool applied_only, FindAnimation find)
     {
-        if (!range.m_EntryCount)
-            return 0;
+        const int index = range.m_TrackIndex;
+        size_t pending = 0;
+        if (applied_only)
+        {
+            while (pending < range.m_EntryCount && !entries[range.m_FirstEntry + pending].m_WasApplied)
+                ++pending;
+        }
+        if (pending == range.m_EntryCount)
+            return;
         // A missing current animation drops the track. Missing outgoing
         // animations can be skipped while rebuilding the chain oldest first.
-        spine::Animation* current = find(entries[range.m_FirstEntry].m_AnimationId);
+        spine::Animation* current = find(index, entries[range.m_FirstEntry].m_AnimationId);
         if (!current)
-            return 0;
-        spine::TrackEntry* entry = 0;
-        for (size_t i = range.m_EntryCount; i > 0; --i)
+        {
+            range.m_EntryCount = 0;
+            return;
+        }
+        for (size_t i = range.m_EntryCount; i > pending; --i)
         {
             const ReloadTrackEntryState& saved = entries[range.m_FirstEntry + i - 1];
-            spine::Animation* animation = i == 1 ? current : find(saved.m_AnimationId);
+            spine::Animation* animation = i == 1 ? current : find(index, saved.m_AnimationId);
             if (!animation)
                 continue;
-            entry = &state.setAnimation(index, *animation, saved.m_Loop);
-            RestoreReloadTrackEntry(*entry, saved);
+            spine::TrackEntry& entry = state.setAnimation(index, *animation, saved.m_Loop);
+            RestoreReloadTrackEntry(entry, saved);
         }
-        return entry;
+        range.m_EntryCount = pending;
     }
+
+    // One snapshot spans all tracks. Only the previously sampled entries may
+    // participate in the silent apply, which also advances their event cursors.
+    class AnimationReload
+    {
+        spine::Array<ReloadTrackRange> m_Tracks;
+        spine::Array<ReloadTrackEntryState> m_Entries;
+
+        static void IgnoreEvent(spine::AnimationState*, spine::EventType, spine::TrackEntry*, spine::Event*, void*) {}
+
+    public:
+        template <typename Hash>
+        void Capture(spine::TrackEntry* entry, Hash hash)
+        {
+            if (entry)
+                m_Tracks.add(CaptureReloadTrack(entry, m_Entries, hash));
+        }
+
+        template <typename FindAnimation, typename ApplyPose>
+        void Restore(spine::AnimationState& state, FindAnimation find, ApplyPose apply_pose)
+        {
+            state.setListener(IgnoreEvent, 0);
+            for (size_t i = 0; i < m_Tracks.size(); ++i)
+                RestoreReloadTrack(state, m_Tracks[i], m_Entries, true, find);
+            apply_pose();
+            for (size_t i = 0; i < m_Tracks.size(); ++i)
+                RestoreReloadTrack(state, m_Tracks[i], m_Entries, false, find);
+        }
+    };
 }

@@ -61,6 +61,10 @@ function update(self, dt)
 end
 
 function on_message(self, message_id, message, sender)
+	if message_id == hash("run_automation_regression") then
+		require("examples.basic_animation.reload_regression").test_model(self.url)
+		return
+	end
 	pprint("message", message_id, message)
 end
 
