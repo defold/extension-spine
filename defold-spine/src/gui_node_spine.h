@@ -46,8 +46,9 @@ void        CancelAnimation(dmGui::HScene scene, dmGui::HNode hnode, int32_t tra
 bool        AddSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_skin_id_a, dmhash_t spine_skine_id_b);
 bool        ClearSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_skin_id);
 bool        CopySkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_skin_id_a, dmhash_t spine_skine_id_b);
-bool        SetSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_skin_id);
-dmhash_t    GetSkin(dmGui::HScene scene, dmGui::HNode hnode);
+// See SetSkin() and GetSkinIds() in spine_skin.h
+bool        SetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t* spine_skin_ids, uint32_t count, dmhash_t* missing);
+uint32_t    GetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t** spine_skin_ids);
 dmhash_t    GetAnimation(dmGui::HScene scene, dmGui::HNode hnode, int32_t track);
 
 bool        SetCursor(dmGui::HScene scene, dmGui::HNode hnode, float cursor, int32_t track);

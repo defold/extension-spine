@@ -77,23 +77,39 @@ function spine.cancel(url, options) end
 function spine.get_go(url, bone_id) end
 
 ---Sets the spine skin on a spine model.
+---To combine skins, pass a list of them. If several skins have an attachment for the same place in a slot,
+---the last one in the list is used. The skins in the list aren't changed.
 ---@param url string|hash|url The Spine model to query
----@param skin string|hash Id of the corresponding skin
+---@param skin string|hash|(string|hash)[]|nil Id of the corresponding skin, or a list of ids. An empty list or nil sets the default skin
+---@example
+---```
+---function init(self)
+---  spine.set_skin("#spinemodel", { "monster_body", "monster_head", "hat" })
+---end
+---```
 function spine.set_skin(url, skin) end
 
 ---Adds one spine skin on a spine model to another on the same model.
+---This changes the skin for everything using the same spine scene.
+---Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+---To combine skins for a single model, pass a list of skins to spine.set_skin.
 ---@param url string|hash|url The Spine model to query
 ---@param skin_a string|hash Id of the corresponding skin that will recieve the added skin
 ---@param skin_b string|hash Id of the corresponding skin to add
 function spine.add_skin(url, skin_a, skin_b) end
 
 ---Copies one spine skin on a spine model to another on the same model.
+---This changes the skin for everything using the same spine scene.
+---Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+---To combine skins for a single model, pass a list of skins to spine.set_skin.
 ---@param url string|hash|url The Spine model to query
 ---@param skin_a string|hash Id of the corresponding skin that will recieve the copied skin
 ---@param skin_b string|hash Id of the corresponding skin to copy
 function spine.copy_skin(url, skin_a, skin_b) end
 
 ---Clear all attachments and constraints from a skin on a spine model
+---This changes the skin for everything using the same spine scene.
+---Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
 ---@param url string|hash|url The Spine model to query
 ---@param skin string|hash Id of the corresponding skin
 function spine.clear_skin(url, skin) end

@@ -119,8 +119,23 @@ namespace dmSpine
         return dmResource::RESULT_OK;
     }
 
+    template <typename T>
+    static void ResetTable(dmHashTable64<T>& table)
+    {
+        dmHashTable64<T> empty;
+        table.Swap(empty); // frees the old entries when `empty` goes out of scope
+    }
+
     static void ReleaseResources(dmResource::HFactory factory, SpineSceneResource* resource)
     {
+        // The tables refer to the skeleton data, and must be rebuilt from scratch on reload
+        // (SetCapacity can't shrink a table)
+        ResetTable(resource->m_AnimationNameToIndex);
+        ResetTable(resource->m_SkinNameToIndex);
+        ResetTable(resource->m_SlotNameToIndex);
+        ResetTable(resource->m_IKNameToIndex);
+        ResetTable(resource->m_AttachmentHashToName);
+
         if (resource->m_Ddf)
             dmDDF::FreeMessage(resource->m_Ddf);
         if (resource->m_TextureSet)

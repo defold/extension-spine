@@ -613,11 +613,11 @@ namespace dmSpine
             return false;
         }
 
-        if (0 == spSkeleton_setSkinByName(component->m_SkeletonInstance, component->m_Resource->m_Ddf->m_Skin))
+        dmhash_t skin_id = dmHashString64(component->m_Resource->m_Ddf->m_Skin);
+        if (!SetSkin(spine_scene, component->m_SkeletonInstance, &component->m_Skin, &skin_id, 1, 0))
         {
-            spSkeleton_setSkin(component->m_SkeletonInstance, spine_scene->m_Skeleton->defaultSkin);
+            SetSkin(spine_scene, component->m_SkeletonInstance, &component->m_Skin, 0, 0, 0);
         }
-        spSkeleton_setSlotsToSetupPose(component->m_SkeletonInstance);
 
         component->m_AnimationStateInstance = spAnimationState_create(spine_scene->m_AnimationStateData);
         if (!component->m_AnimationStateInstance)
@@ -656,6 +656,23 @@ namespace dmSpine
 
         component->m_ReHash = 1;
         return true;
+    }
+
+    // Destroys everything that refers to the skeleton data of the spine scene
+    static void DestroySpineState(SpineModelComponent* component)
+    {
+        // The listener is called when the animation state is destroyed, and must not look at the animations by then
+        component->m_ScriptValues.SetSize(0);
+        if (component->m_AnimationStateInstance)
+            spAnimationState_dispose(component->m_AnimationStateInstance);
+        component->m_AnimationStateInstance = 0;
+        if (component->m_SkeletonInstance)
+            spSkeleton_dispose(component->m_SkeletonInstance);
+        component->m_SkeletonInstance = 0;
+        ReleaseSkin(&component->m_Skin);
+        component->m_AnimationTracks.SetSize(0);
+        component->m_IKTargets.SetSize(0);
+        component->m_IKTargetPositions.SetSize(0);
     }
 
     static void CancelTrackAnimation(SpineModelComponent* component, int32_t track_index)
@@ -915,10 +932,7 @@ namespace dmSpine
             dmGameSystem::DestroyRenderConstants(component->m_RenderConstants);
         }
 
-        if (component->m_AnimationStateInstance)
-            spAnimationState_dispose(component->m_AnimationStateInstance);
-        if (component->m_SkeletonInstance)
-            spSkeleton_dispose(component->m_SkeletonInstance);
+        DestroySpineState(component);
 
         delete component;
         world->m_Components.Free(index, true);
@@ -1990,8 +2004,27 @@ namespace dmSpine
         SpineModelComponent* component = GetComponentFromIndex(world, *params.m_UserData);
         if (params.m_PropertyId == PROP_SKIN)
         {
-            spSkin* skin = component->m_SkeletonInstance->skin;// ? component->m_SkeletonInstance->skin : component->m_SkeletonInstance->defaultSkin;
-            out_value.m_Variant = dmGameObject::PropertyVar(dmHashString64(skin->name));
+            const dmhash_t* skin_ids;
+            uint32_t count = GetSkinIds(&component->m_Skin, &skin_ids);
+            if (count > 1)
+            {
+                int32_t value_index = 0;
+                dmGameObject::GetPropertyOptionsIndex(params.m_Options, 0, &value_index);
+                if (value_index < 0 || (uint32_t)value_index >= count)
+                    return dmGameObject::PROPERTY_RESULT_INVALID_INDEX;
+
+                // go.get() returns a table with all the skins, unless it was asked for one of them
+                out_value.m_Variant = dmGameObject::PropertyVar(skin_ids[value_index]);
+                out_value.m_ValueType = dmGameObject::PROP_VALUE_ARRAY;
+                out_value.m_ArrayLength = count;
+                return dmGameObject::PROPERTY_RESULT_OK;
+            }
+
+            dmhash_t skin_id = skin_ids[0];
+            const spSkin* default_skin = GetSpineScene(component)->m_Skeleton->defaultSkin;
+            if (!skin_id && default_skin)
+                skin_id = dmHashString64(default_skin->name);
+            out_value.m_Variant = dmGameObject::PropertyVar(skin_id);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (params.m_PropertyId == PROP_ANIMATION)
@@ -2095,10 +2128,16 @@ namespace dmSpine
             if (params.m_Value.m_Type != dmGameObject::PROPERTY_TYPE_HASH)
                 return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
 
-            dmhash_t skin_id = params.m_Value.m_Hash;
-            if (skin_id == dmHashString64(""))
-                skin_id = 0;
-            if (!CompSpineModelSetSkin(component, skin_id))
+            // go.set() passes a table one element at a time, so a list can't be set as a whole
+            int32_t value_index = 0;
+            if (dmGameObject::GetPropertyOptionsIndex(params.m_Options, 0, &value_index) == dmGameObject::PROPERTY_RESULT_OK)
+            {
+                dmLogError("The skin property can only be set to a single skin. Use spine.set_skin() to set a list of skins");
+                return dmGameObject::PROPERTY_RESULT_TYPE_MISMATCH;
+            }
+
+            dmhash_t missing;
+            if (!CompSpineModelSetSkin(component, &params.m_Value.m_Hash, 1, &missing))
             {
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE;
             }
@@ -2174,18 +2213,7 @@ namespace dmSpine
             dmGameObject::PropertyResult res = dmGameSystem::SetResourceProperty(context->m_Factory, params.m_Value, SPINE_SCENE_EXT_HASH, (void**)&component->m_SpineScene);
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
-                if (component->m_AnimationStateInstance)
-                {
-                    spAnimationState_dispose(component->m_AnimationStateInstance);
-                }
-                component->m_AnimationStateInstance = 0;
-                if (component->m_SkeletonInstance)
-                {
-                    spSkeleton_dispose(component->m_SkeletonInstance);
-                }
-                component->m_SkeletonInstance = 0;
-                component->m_AnimationTracks.SetSize(0);
-                component->m_ScriptValues.SetSize(0);
+                DestroySpineState(component);
                 ScheduleBoneRebuild(component);
 
                 SpineSceneResource* spine_scene_new = GetSpineScene(component);
@@ -2353,26 +2381,13 @@ namespace dmSpine
         return false;
     }
 
-    bool CompSpineModelSetSkin(SpineModelComponent* component, dmhash_t skin_id)
+    bool CompSpineModelSetSkin(SpineModelComponent* component, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-
-        spSkin* skin = spine_scene->m_Skeleton->defaultSkin;
-        if (skin_id)
+        if (!SetSkin(GetSpineScene(component), component->m_SkeletonInstance, &component->m_Skin, skin_ids, count, missing))
         {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id));
-                return false;
-            }
-
-            skin = spine_scene->m_Skeleton->skins[*index];
+            dmLogError("No skin named '%s'", dmHashReverseSafe64(*missing));
+            return false;
         }
-
-        spSkeleton_setSkin(component->m_SkeletonInstance, skin);
-        spSkeleton_setSlotsToSetupPose(component->m_SkeletonInstance);
         ForgetScriptValues(component, SP_PROPERTY_RGB | SP_PROPERTY_ALPHA, -1);
 
         return true;
@@ -2403,8 +2418,7 @@ namespace dmSpine
 
     bool CompSpineModelAddSkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = spine_model->m_SpineScene;
+        SpineSceneResource* spine_scene = GetSpineScene(component);
         spSkin* skin_a = spine_scene->m_Skeleton->defaultSkin;
         spSkin* skin_b = spine_scene->m_Skeleton->defaultSkin;
 
@@ -2438,8 +2452,7 @@ namespace dmSpine
 
     bool CompSpineModelCopySkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = spine_model->m_SpineScene;
+        SpineSceneResource* spine_scene = GetSpineScene(component);
         spSkin* skin_a = spine_scene->m_Skeleton->defaultSkin;;
         spSkin* skin_b = spine_scene->m_Skeleton->defaultSkin;;
 
@@ -2473,8 +2486,7 @@ namespace dmSpine
 
     bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id,  Vectormath::Aos::Vector4* color)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = spine_model->m_SpineScene;
+        SpineSceneResource* spine_scene = GetSpineScene(component);
 
         uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
         if (!index)
@@ -2493,8 +2505,7 @@ namespace dmSpine
 
     bool CompSpineModelSetAttachment(SpineModelComponent* component, dmhash_t slot_id, dmhash_t attachment_id)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = spine_model->m_SpineScene;
+        SpineSceneResource* spine_scene = GetSpineScene(component);
 
         uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
         if (!index)

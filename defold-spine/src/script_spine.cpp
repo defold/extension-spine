@@ -15,6 +15,7 @@
 #include <dmsdk/gamesys/resources/res_skeleton.h>
 
 #include "comp_spine_model.h"
+#include "script_spine.h"
 
 #include <dmsdk/sdk.h>
 
@@ -31,6 +32,40 @@ namespace dmSpine
 
     static const char* SPINE_MODEL_EXT = "spinemodelc";
     static const dmhash_t SPINE_MODEL_EXT_HASH = dmHashString64(SPINE_MODEL_EXT);
+
+    const dmhash_t* CheckSkinIds(lua_State* L, int index, dmhash_t* single, uint32_t* count)
+    {
+        if (!lua_istable(L, index))
+        {
+            *single = dmScript::CheckHashOrString(L, index);
+            *count = 1;
+            return single;
+        }
+
+        // Any other keys, or holes, would silently drop skins
+        const uint32_t size = (uint32_t)lua_objlen(L, index);
+        uint32_t num_keys = 0;
+        lua_pushnil(L);
+        while (lua_next(L, index) != 0)
+        {
+            ++num_keys;
+            lua_pop(L, 1);
+        }
+        if (num_keys != size)
+            luaL_argerror(L, index, "the skins must be a list without holes or other keys");
+
+        dmhash_t* skin_ids = (dmhash_t*)lua_newuserdata(L, size * sizeof(dmhash_t));
+        for (uint32_t i = 0; i < size; ++i)
+        {
+            lua_rawgeti(L, index, i + 1);
+            if (!dmScript::IsHash(L, -1) && lua_type(L, -1) != LUA_TSTRING)
+                luaL_error(L, "skin %d in the list is a %s, expected a hash or string", (int)(i + 1), luaL_typename(L, -1));
+            skin_ids[i] = dmScript::CheckHashOrString(L, -1);
+            lua_pop(L, 1);
+        }
+        *count = size;
+        return skin_ids;
+    }
 
     /*# Spine model API documentation
      *
@@ -132,11 +167,15 @@ namespace dmSpine
      * ```
      */
 
-     /*# [type:hash] spine skin
+     /*# [type:hash|table] spine skin
      *
      * The current skin on the component. The type of the property is hash.
      * If setting the skin property the skin must be present on the spine
      * model or a runtime error is signalled.
+     *
+     * If the skin was set from a list of two or more skins with [ref:spine.set_skin],
+     * go.get() returns a table with their hashes. The property can only be set
+     * to a single skin, use [ref:spine.set_skin] to set a list.
      *
      * @name skin
      * @property
@@ -491,6 +530,9 @@ namespace dmSpine
 
     /*# clears a spine skin
      * Clears the current attachments and constraints on a spine skin.
+     * This changes the skin for everything using the same spine scene.
+     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
+     * right after.
      *
      * @name spine.clear_skin
      * @param url [type:string|hash|url] the spine model for which to clear a skin
@@ -534,6 +576,10 @@ namespace dmSpine
     /*# copies one spine skine to another
      * Copies the attachments and constraints of one spine skin on a spine model to another
      * on the same spine model.
+     * This changes the skin for everything using the same spine scene.
+     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
+     * right after. To combine skins for a single model,
+     * pass a list of skins to [ref:spine.set_skin].
      *
      * @name spine.copy_skin
      * @param url [type:string|hash|url] the spine model for which to set skin
@@ -593,6 +639,10 @@ namespace dmSpine
 
     /*# adds one spine skin to another
      * Adds a spine skins attachments and constraints to another spine skin on the same model
+     * This changes the skin for everything using the same spine scene.
+     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
+     * right after. To combine skins for a single model,
+     * pass a list of skins to [ref:spine.set_skin].
      *
      * @name spine.add_skin
      * @param url [type:string|hash|url] the spine model for which to set skin
@@ -651,9 +701,12 @@ namespace dmSpine
     /*# sets the spine skin
      * Sets the spine skin on a spine model.
      *
+     * To combine skins, pass a list of them. If several skins have an attachment for the same
+     * place in a slot, the last one in the list is used. The skins in the list aren't changed.
+     *
      * @name spine.set_skin
      * @param url [type:string|hash|url] the spine model for which to set skin
-     * @param spine_skin [type:string|hash] spine skin id
+     * @param spine_skin [type:string|hash|table] spine skin id, or a list of spine skin ids. An empty list or nil sets the default skin.
      * @examples
      *
      * The following examples assumes that the spine model has id "spinemodel".
@@ -663,6 +716,14 @@ namespace dmSpine
      * ```lua
      * function init(self)
      *   spine.set_skin("#spinemodel", "monster")
+     * end
+     * ```
+     *
+     * Combine several skins
+     *
+     * ```lua
+     * function init(self)
+     *   spine.set_skin("#spinemodel", { "monster_body", "monster_head", "hat" })
      * end
      * ```
      *
@@ -684,14 +745,19 @@ namespace dmSpine
         dmScript::GetComponentFromLua(L, 1, SPINE_MODEL_EXT, 0, (void**)&component, &receiver);
 
     //TODO: Use top to check if there is an argument there?
-        dmhash_t skin_id = 0;
+        dmhash_t skin_id;
+        uint32_t count = 0;
+        const dmhash_t* skin_ids = 0;
         if (!lua_isnil(L, 2))
-            skin_id = dmScript::CheckHashOrString(L, 2);
+            skin_ids = CheckSkinIds(L, 2, &skin_id, &count);
 
-        if (!CompSpineModelSetSkin(component, skin_id))
+        dmhash_t missing = 0;
+        bool result = CompSpineModelSetSkin(component, skin_ids, count, &missing);
+        lua_settop(L, top);
+        if (!result)
         {
             char buffer[128];
-            return DM_LUA_ERROR("failed to set spine skin '%s' in component %s", dmHashReverseSafe64(skin_id), dmScript::UrlToString(&receiver, buffer, sizeof(buffer)));
+            return DM_LUA_ERROR("failed to set spine skin '%s' in component %s", dmHashReverseSafe64(missing), dmScript::UrlToString(&receiver, buffer, sizeof(buffer)));
         }
         return 0;
     }
