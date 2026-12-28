@@ -6,6 +6,18 @@ env:
   PLUGIN_SO: './defold-spine/plugins/lib/x86_64-linux/libSpineExt.so'
 
 jobs:
+  runtime_tests:
+    name: Runtime and validator tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - name: Test the automation validator
+        run: python3 -B -m unittest discover -s tests -p test_validate_spine_automation.py
+      - name: Run native Spine tests
+        env:
+          CXX: clang++
+        run: ./tests/native/run.sh
+
   check_shared_dependencies:
     runs-on: ubuntu-latest
     steps:

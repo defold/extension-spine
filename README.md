@@ -11,6 +11,21 @@ Defold [native extension](https://www.defold.com/manuals/extensions/) for intera
 ## Pull requests
 We happily accept [pull requests](https://github.com/defold/extension-spine/compare) that solve [reported issues](https://github.com/defold/extension-spine/issues).
 
+## Running regression tests
+
+Run the same checks as CI from the repository root with Bash, a C++11
+compiler and Python 3. These checks run without the Defold editor or the
+Automation Bridge.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_validate_spine_automation.py
+./tests/native/run.sh
+```
+
+The native runner compiles the Spine runtime once in a temporary directory
+and runs every `tests/native/test_*.cpp` suite. Set `CXX` to select the
+compiler. For game object and GUI integration tests, run the examples below.
+
 ## Validating the examples
 
 The optional [Automation Bridge](https://github.com/defold/extension-automation-bridge/tree/2.7.0)
