@@ -9,14 +9,33 @@ jobs:
   runtime_tests:
     name: Runtime and validator tests
     runs-on: ubuntu-latest
+    env:
+      DEFOLD_SHA1: 6e41e89fcfe6b560631b4387edbe3740c398f73c # 1.14.2
+      DEFOLD_SDK_SHA256: 5fd30eef8580ced65e4acf4b3c42da712d1501d784ed3349a0763cc33e668658
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
       - name: Test the automation validator
         run: python3 -B -m unittest discover -s tests -p test_validate_spine_automation.py
-      - name: Run native Spine tests
+      - name: Cache Defold SDK
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/defoldsdk.zip
+          key: defoldsdk-${{ env.DEFOLD_SHA1 }}
+      - name: Prepare Defold SDK
+        working-directory: ${{ runner.temp }}
+        run: |
+          if [[ ! -f defoldsdk.zip ]]; then
+            curl -fsSL --retry 3 -o defoldsdk.zip "https://d.defold.com/archive/stable/$DEFOLD_SHA1/engine/defoldsdk.zip"
+          fi
+          echo "$DEFOLD_SDK_SHA256  defoldsdk.zip" | sha256sum --check
+          unzip -q defoldsdk.zip 'defoldsdk/bin/*' 'defoldsdk/*include/*' 'defoldsdk/*lib/python/*' \
+            'defoldsdk/share/proto/*' 'defoldsdk/ext/bin/x86_64-linux/protoc' \
+            'defoldsdk/lib/x86_64-linux/*' 'defoldsdk/ext/lib/x86_64-linux/liblz4.a'
+      - name: Run native Spine and Defold integration tests
         env:
           CXX: clang++
-        run: ./tests/native/run.sh
+          DYNAMO_HOME: ${{ runner.temp }}/defoldsdk
+        run: ./tests/native/run.sh --with-defold
 
   check_shared_dependencies:
     runs-on: ubuntu-latest

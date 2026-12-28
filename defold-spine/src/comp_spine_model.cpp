@@ -25,7 +25,6 @@
 #include <spine/EventData.h>
 #include <spine/IkConstraint.h>
 #include <spine/Skeleton.h>
-#include <spine/SkeletonRenderer.h>
 #include <spine/Skin.h>
 #include <spine/Slot.h>
 #include <spine/SlotData.h>
@@ -117,16 +116,14 @@ namespace dmSpine
         uint32_t m_OutIndexStart;
     };
 
-    // Frames a pass slot, or the cache table, stays allocated without being needed before it is released
-    static const uint32_t GEOMETRY_CACHE_IDLE_FRAMES = 60;
-
     struct SpineModelWorld
     {
         dmObjectPool<SpineModelComponent*>      m_Components;
         dmArray<dmRender::RenderObject>         m_RenderObjects;
         dmArray<dmRender::RenderObject*>        m_RenderObjectOverflowBlocks;
         dmArray<dmSpine::SpineModelBounds>      m_BoundingBoxes;
-        spine::Array<float>                     m_BoundsScratch;
+        dmSpine::GeometryContext                m_GeometryContext;
+        FrameMeshCache                          m_FrameMeshVertices;
         dmGraphics::HVertexDeclaration          m_VertexDeclaration;
         dmGraphics::HVertexBuffer               m_VertexBuffer;
         dmGraphics::HIndexBuffer                m_IndexBuffer;
@@ -138,7 +135,6 @@ namespace dmSpine
         dmArray<uint8_t>                        m_PackedIndexBufferData;
         dmArray<SpineIndexedDrawDesc>           m_DrawDescBuffer;
         dmResource::HFactory                    m_Factory;
-        spine::SkeletonRenderer*                m_SkeletonRenderer;
         uint32_t                                m_RenderObjectsInUse;
         uint32_t                                m_FrameId;              // Incremented once per frame in CompSpineModelRender
         uint32_t                                m_LastRepeatFrameId;    // Last frame a component was drawn by more than one dispatch
@@ -209,8 +205,6 @@ namespace dmSpine
 
         dmResource::RegisterResourceReloadedCallback(context->m_Factory, ResourceReloadedCallback, world);
 
-        world->m_SkeletonRenderer = new spine::SkeletonRenderer();
-
         return dmGameObject::CREATE_RESULT_OK;
     }
 
@@ -230,8 +224,6 @@ namespace dmSpine
         dmGraphics::DeleteIndexBuffer(world->m_IndexBuffer);
 
         dmResource::UnregisterResourceReloadedCallback(((SpineModelContext*)params.m_Context)->m_Factory, ResourceReloadedCallback, world);
-
-        delete world->m_SkeletonRenderer;
 
         delete world;
 
@@ -601,6 +593,9 @@ namespace dmSpine
 
     static bool SetupComponentFromScene(SpineModelWorld* world, SpineModelComponent* component, SpineSceneResource* spine_scene, bool create_bones, bool play_default_animation)
     {
+        // A scene can be replaced after culling or between render.draw calls.
+        // Even an identical vertex count may now refer to a different pose.
+        component->m_Geometry.Invalidate();
         component->m_SceneData = RetainSceneData(spine_scene);
         SpineSceneData* scene_data = component->m_SceneData;
         component->m_SkeletonInstance = new spine::Skeleton(*scene_data->m_Skeleton);
@@ -1404,6 +1399,7 @@ namespace dmSpine
         world->m_PassIndex = 0;
         world->m_PassReferenced = 0;
         world->m_FrameDrawDescData.SetSize(0);
+        world->m_FrameMeshVertices.BeginFrame();
 
         // Release what the current render setup no longer needs: pass slots beyond the ones recently used,
         // and the cache itself once no component has been drawn by several dispatches for a while.
@@ -1536,7 +1532,8 @@ namespace dmSpine
             SpineModelComponent* component = components[component_index];
 
             // Track which components are drawn by several dispatches in a frame. Only those are worth caching.
-            if (component->m_DrawnFrameId == world->m_FrameId)
+            bool repeat = component->m_Geometry.BeginDraw(world->m_FrameId);
+            if (repeat)
             {
                 if (world->m_GeometryCache.Empty())
                 {
@@ -1548,10 +1545,8 @@ namespace dmSpine
                 world->m_GeometryCache[component_index].m_RepeatFrameId = world->m_FrameId;
                 world->m_LastRepeatFrameId = world->m_FrameId;
             }
-            component->m_DrawnFrameId = world->m_FrameId;
-
             SpineGeometryCacheEntry* entry = world->m_GeometryCache.Empty() ? 0 : &world->m_GeometryCache[component_index];
-            if (entry && entry->m_FrameId == world->m_FrameId && (!use_inherit_blend || entry->m_HasDrawDescs))
+            if (repeat && entry && entry->m_FrameId == world->m_FrameId && (!use_inherit_blend || entry->m_HasDrawDescs))
             {
                 // Vertices are pass independent: reserve the index range now, and fill it at RENDER_LIST_OPERATION_END
                 // once it is known whether this dispatch can reuse the vertices already on the GPU.
@@ -1573,7 +1568,9 @@ namespace dmSpine
             uint32_t vertex_start          = vertices.Size();
             uint32_t component_index_start = indices.Size();
             uint32_t desc_start            = world->m_DrawDescBuffer.Size();
-            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, world->m_SkeletonRenderer, component->m_World, Vector4(1.0f), use_inherit_blend ? &world->m_DrawDescBuffer : 0);
+            float* mesh_vertices = component->m_Geometry.Positions(world->m_FrameMeshVertices);
+            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, &world->m_GeometryContext, component->m_World, Vector4(1.0f),
+                                              use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount);
 
             // Only components drawn by several dispatches (this frame or the last) are cached. Caching the others
             // would only keep their geometry alive for no reuse.
@@ -1776,7 +1773,8 @@ namespace dmSpine
                 continue;
 
             SpineModelBounds& bounds = world->m_BoundingBoxes[i];
-            dmSpine::GetSkeletonBounds(component.m_SkeletonInstance, bounds, world->m_BoundsScratch);
+            GetModelBounds(component.m_SkeletonInstance, bounds, world->m_GeometryContext.m_Positions,
+                           world->m_FrameMeshVertices, component.m_Geometry, GetPrevFrameId(world));
         }
 
         // Prepare list submit
@@ -2361,6 +2359,7 @@ namespace dmSpine
     {
         if (!SetSkin(component, skin_ids, count, missing))
             return false;
+        component->m_Geometry.Invalidate();
         ForgetScriptValues(component, spine::Property_Rgb, spine::Property_Alpha, -1);
         return true;
     }
@@ -2373,6 +2372,7 @@ namespace dmSpine
             return false;
 
         ClearSkinAttachments(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
@@ -2387,6 +2387,7 @@ namespace dmSpine
             return false;
 
         MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
@@ -2401,6 +2402,7 @@ namespace dmSpine
             return false;
 
         MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
@@ -2420,6 +2422,7 @@ namespace dmSpine
         if (*index >= slots.size())
             return false;
 
+        component->m_Geometry.Invalidate();
         slots[*index]->getPose().getColor().set(color->getX(), color->getY(), color->getZ(), color->getW());
         KeepScriptValue(component, spine::Property_Rgb, *index, color->getX(), color->getY(), color->getZ());
         KeepScriptValue(component, spine::Property_Alpha, *index, color->getW());
@@ -2462,6 +2465,7 @@ namespace dmSpine
                 return false;
         }
 
+        component->m_Geometry.Invalidate();
         slots[*index]->getPose().setAttachment(attachment);
         return true;
     }

@@ -14,6 +14,7 @@
 #define DM_GAMESYS_COMP_SPINE_MODEL_H
 
 #include <stdint.h>
+#include <common/mesh_cache.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/vmath.h>
@@ -92,7 +93,7 @@ namespace dmSpine
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
         dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
-        uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
+        ModelGeometry                           m_Geometry;
         uint16_t                                m_ComponentIndex;
         uint8_t                                 m_Enabled : 1;
         uint8_t                                 m_DoRender : 1;

@@ -16,7 +16,6 @@
 
 #include <spine/Extension.h>
 #include <spine/Skeleton.h>
-#include <spine/SkeletonRenderer.h>
 #include <spine/Slot.h>
 #include <spine/SlotData.h>
 #include <spine/AnimationState.h>
@@ -49,7 +48,7 @@ static const dmhash_t SPINE_CREATE_BONES        = dmHashString64("spine_create_b
 
 struct GuiNodeTypeContext
 {
-    spine::SkeletonRenderer* m_SkeletonRenderer;
+    GeometryContext m_Geometry;
 };
 
 struct BoneBinding
@@ -1200,7 +1199,7 @@ static void GuiGetVertices(const dmGameSystem::CustomNodeCtx* nodectx, uint32_t 
     // We currently know it's xyz-uv-rgba
     dmArray<dmSpine::GuiSpineVertex>* vbdata = (dmArray<dmSpine::GuiSpineVertex>*)&vertices;
 
-    dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, type_context->m_SkeletonRenderer, node->m_Transform, dmVMath::Vector4(1.0f));
+    dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, &type_context->m_Geometry, node->m_Transform, dmVMath::Vector4(1.0f));
 }
 
 // IK functions for GUI spine nodes
@@ -1289,8 +1288,6 @@ static dmGameObject::Result GuiNodeTypeSpineCreate(const dmGameSystem::CompGuiNo
 {
     GuiNodeTypeContext* type_context = new GuiNodeTypeContext;
 
-    type_context->m_SkeletonRenderer = new spine::SkeletonRenderer();
-
     dmGameSystem::CompGuiNodeTypeSetContext(type, type_context);
 
     dmGameSystem::CompGuiNodeTypeSetCreateFn(type, GuiCreate);
@@ -1309,7 +1306,6 @@ static dmGameObject::Result GuiNodeTypeSpineCreate(const dmGameSystem::CompGuiNo
 static dmGameObject::Result GuiNodeTypeSpineDestroy(const dmGameSystem::CompGuiNodeTypeCtx* ctx, dmGameSystem::CompGuiNodeType* type)
 {
     GuiNodeTypeContext* type_context = (GuiNodeTypeContext*)dmGameSystem::CompGuiNodeTypeGetContext(type);
-    delete type_context->m_SkeletonRenderer;
 
     delete type_context;
     return dmGameObject::RESULT_OK;

@@ -2,16 +2,10 @@
 #pragma once
 
 #include <stdint.h>
-#include <spine/Array.h>
+#include <common/geometry.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/math.h>
 #include <dmsdk/dlib/vmath.h>
-
-namespace spine
-{
-class Skeleton;
-class SkeletonRenderer;
-}
 
 namespace dmSpine
 {
@@ -32,14 +26,6 @@ struct SpineVertex
     float r, g, b, a;
     float dark_r, dark_g, dark_b;
     float page_index;
-};
-
-struct SpineModelBounds
-{
-    float minX;
-    float minY;
-    float maxX;
-    float maxY;
 };
 
 struct SpineIndexedDrawDesc
@@ -64,10 +50,9 @@ inline uint32_t EnsureArrayFitsNumberGeometric(dmArray<T>& array, uint32_t num_t
     return prev_size;
 }
 
-void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
-void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
-void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs);
-void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch);
+void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
+void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
+void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs, float* mesh_vertices, size_t mesh_float_count);
 void MergeIndexedDrawDescs(dmArray<SpineIndexedDrawDesc>& descs);
 
 } // dmSpine

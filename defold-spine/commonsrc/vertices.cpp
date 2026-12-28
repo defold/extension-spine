@@ -1,181 +1,141 @@
 #include <common/vertices.h>
-
-#include <spine/Skeleton.h>
-#include <spine/SkeletonRenderer.h>
-
-#include <float.h>
-#include <dmsdk/dlib/math.h>
-
 namespace dmSpine
 {
 static const float COLOR_BYTE_TO_FLOAT = 1.0f / 255.0f;
 
-static inline void SetDarkColor(SpineVertex* vertex, uint32_t color)
+// Match the color quantization of Spine's render commands before applying Defold tint.
+static inline float ColorChannel(float value)
 {
-    vertex->dark_r = ((color >> 16) & 0xff) * COLOR_BYTE_TO_FLOAT;
-    vertex->dark_g = ((color >> 8) & 0xff) * COLOR_BYTE_TO_FLOAT;
-    vertex->dark_b = (color & 0xff) * COLOR_BYTE_TO_FLOAT;
+    return (uint8_t)(value * 255.0f) * COLOR_BYTE_TO_FLOAT;
 }
 
-// GUI vertices use the engine's BoxVertex layout, which has no dark color.
-static inline void SetDarkColor(GuiSpineVertex*, uint32_t) {}
-
-template <typename Vertex>
-static inline void AddVertex(Vertex* vertex, float x, float y, float z, float u, float v, float r, float g, float b, float a, uint32_t dark_color, float page_index)
+static inline void SetDarkColor(SpineVertex& vertex, spine::SlotPose& pose)
 {
-    vertex->x = x;
-    vertex->y = y;
-    vertex->z = z;
-    vertex->u = u;
-    vertex->v = v;
-    vertex->r = r;
-    vertex->g = g;
-    vertex->b = b;
-    vertex->a = a;
-    SetDarkColor(vertex, dark_color);
-    vertex->page_index = page_index;
-}
-
-static inline bool IsRenderableCommand(const spine::RenderCommand* command)
-{
-    return command->numVertices > 0 && command->numIndices > 0;
-}
-
-static inline void DecodeColor(uint32_t color, const dmVMath::Vector4& color_tint, float& r, float& g, float& b, float& a)
-{
-    r = ((color >> 16) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getX();
-    g = ((color >> 8) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getY();
-    b = (color & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getZ();
-    a = ((color >> 24) & 0xff) * COLOR_BYTE_TO_FLOAT * color_tint.getW();
-}
-
-template <typename Vertex>
-static void GenerateVertexDataFromCommands(dmArray<Vertex>& vertex_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
-{
-    for (spine::RenderCommand* command = commands; command; command = command->next)
+    if (pose.hasDarkColor())
     {
-        if (!IsRenderableCommand(command))
+        const spine::Color& color = pose.getDarkColor();
+        vertex.dark_r = ColorChannel(color.r);
+        vertex.dark_g = ColorChannel(color.g);
+        vertex.dark_b = ColorChannel(color.b);
+    }
+}
+
+static inline void SetDarkColor(GuiSpineVertex&, spine::SlotPose&) {}
+
+template <typename Vertex, bool Indexed>
+struct GeometryWriter
+{
+    dmArray<Vertex>&                m_Vertices;
+    const dmVMath::Matrix4&         m_World;
+    const dmVMath::Vector4&         m_Tint;
+    dmArray<uint32_t>*              m_Indices;
+    dmArray<SpineIndexedDrawDesc>*  m_DrawDescs;
+    uint32_t                        m_FirstDraw;
+
+    void Write(const SlotGeometry& geometry, spine::Slot& slot, const spine::Color& skeleton_color, const spine::Color& attachment_color);
+};
+
+static void AppendDraw(dmArray<SpineIndexedDrawDesc>& draws, uint32_t first_draw, uint32_t start, uint32_t count, uint32_t blend)
+{
+    // Keep each model's ranges independent until the multi-pass cache has copied them.
+    if (draws.Size() > first_draw && draws.Back().m_BlendMode == blend)
+    {
+        draws.Back().m_IndexCount += count;
+        return;
+    }
+    uint32_t index = EnsureArrayFitsNumberGeometric(draws, 1);
+    SpineIndexedDrawDesc& desc = draws[index];
+    desc.m_IndexStart = start;
+    desc.m_IndexCount = count;
+    desc.m_BlendMode = blend;
+}
+
+template <typename Vertex, bool Indexed>
+void GeometryWriter<Vertex, Indexed>::Write(const SlotGeometry& geometry, spine::Slot& slot,
+                                            const spine::Color& skeleton_color, const spine::Color& attachment_color)
+{
+    const uint32_t count = Indexed ? geometry.m_VertexCount : geometry.m_IndexCount;
+    const uint32_t base = EnsureArrayFitsNumberGeometric(m_Vertices, count);
+    Vertex* dst = m_Vertices.Begin() + base;
+
+    // All vertices of an attachment, including newly clipped ones, share its colors.
+    Vertex vertex = {};
+    spine::SlotPose& pose = slot.getAppliedPose();
+    const spine::Color& color = pose.getColor();
+    vertex.r = ColorChannel(skeleton_color.r * color.r * attachment_color.r) * m_Tint.getX();
+    vertex.g = ColorChannel(skeleton_color.g * color.g * attachment_color.g) * m_Tint.getY();
+    vertex.b = ColorChannel(skeleton_color.b * color.b * attachment_color.b) * m_Tint.getZ();
+    vertex.a = ColorChannel(skeleton_color.a * color.a * attachment_color.a) * m_Tint.getW();
+    SetDarkColor(vertex, pose);
+
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        const uint32_t offset = (Indexed ? i : geometry.m_Indices[i]) * 2;
+        const dmVMath::Vector4 position = m_World * dmVMath::Point3(geometry.m_Positions[offset], geometry.m_Positions[offset + 1], 0.0f);
+        vertex.x = position.getX();
+        vertex.y = position.getY();
+        vertex.z = position.getZ();
+        vertex.u = geometry.m_UVs[offset];
+        vertex.v = geometry.m_UVs[offset + 1];
+        dst[i] = vertex;
+    }
+
+    if (Indexed)
+    {
+        // Rebase directly into the 32-bit pass buffer. No intermediate 16-bit batch.
+        const uint32_t index_count = geometry.m_IndexCount;
+        const uint32_t start = EnsureArrayFitsNumberGeometric(*m_Indices, index_count);
+        uint32_t* indices = m_Indices->Begin() + start;
+        for (uint32_t i = 0; i < index_count; ++i)
         {
-            continue;
+            indices[i] = base + geometry.m_Indices[i];
         }
 
-        uint32_t vertex_index = EnsureArrayFitsNumberGeometric(vertex_buffer, (uint32_t) command->numIndices);
-        for (int32_t i = 0; i < command->numIndices; ++i)
+        if (m_DrawDescs)
         {
-            uint32_t source_vertex = command->indices[i];
-            uint32_t source_float = source_vertex * 2;
-            const dmVMath::Vector4 position = world * dmVMath::Point3(command->positions[source_float], command->positions[source_float + 1], 0.0f);
-
-            float r, g, b, a;
-            DecodeColor(command->colors[source_vertex], color_tint, r, g, b, a);
-            AddVertex(&vertex_buffer[vertex_index++], position.getX(), position.getY(), position.getZ(), command->uvs[source_float], command->uvs[source_float + 1], r, g, b, a, command->darkColors[source_vertex], 0.0f);
+            AppendDraw(*m_DrawDescs, m_FirstDraw, start, index_count, (uint32_t)slot.getData().getBlendMode());
         }
     }
 }
 
-template <typename Vertex>
-static void GenerateVertexDataInternal(dmArray<Vertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
+template <typename Vertex, bool Indexed>
+static void GenerateGeometry(GeometryWriter<Vertex, Indexed>& writer, spine::Skeleton* skeleton, GeometryContext* context,
+                             float* mesh_vertices, size_t mesh_float_count)
 {
     if (!skeleton)
     {
         return;
     }
 
-    if (skeleton_renderer)
+    if (context)
     {
-        GenerateVertexDataFromCommands(vertex_buffer, skeleton_renderer->render(*skeleton), world, color_tint);
-        return;
+        GenerateGeometry(writer, *skeleton, *context, mesh_vertices, mesh_float_count);
     }
-
-    spine::SkeletonRenderer fallback_renderer;
-    GenerateVertexDataFromCommands(vertex_buffer, fallback_renderer.render(*skeleton), world, color_tint);
-}
-
-void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
-{
-    GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint);
-}
-
-void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
-{
-    GenerateVertexDataInternal(vertex_buffer, skeleton, skeleton_renderer, world, color_tint);
-}
-
-static void GenerateIndexedVertexDataFromCommands(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::RenderCommand* commands, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
-{
-    for (spine::RenderCommand* command = commands; command; command = command->next)
+    else
     {
-        if (!IsRenderableCommand(command))
-        {
-            continue;
-        }
-
-        uint32_t vertex_base = EnsureArrayFitsNumberGeometric(vertex_buffer, (uint32_t) command->numVertices);
-        uint32_t batch_index_start = EnsureArrayFitsNumberGeometric(index_buffer, (uint32_t) command->numIndices);
-
-        for (int32_t i = 0; i < command->numVertices; ++i)
-        {
-            uint32_t source_float = (uint32_t) i * 2;
-            const dmVMath::Vector4 position = world * dmVMath::Point3(command->positions[source_float], command->positions[source_float + 1], 0.0f);
-
-            float r, g, b, a;
-            DecodeColor(command->colors[i], color_tint, r, g, b, a);
-            AddVertex(&vertex_buffer[vertex_base + i], position.getX(), position.getY(), position.getZ(), command->uvs[source_float], command->uvs[source_float + 1], r, g, b, a, command->darkColors[i], 0.0f);
-        }
-
-        for (int32_t i = 0; i < command->numIndices; ++i)
-        {
-            index_buffer[batch_index_start + i] = vertex_base + command->indices[i];
-        }
-
-        if (draw_descs_out)
-        {
-            uint32_t index = EnsureArrayFitsNumberGeometric(*draw_descs_out, 1);
-            SpineIndexedDrawDesc& desc = (*draw_descs_out)[index];
-            desc.m_IndexStart = batch_index_start;
-            desc.m_IndexCount = (uint32_t) command->numIndices;
-            desc.m_BlendMode = (uint32_t) command->blendMode;
-        }
+        GeometryContext fallback;
+        GenerateGeometry(writer, *skeleton, fallback, mesh_vertices, mesh_float_count);
     }
 }
 
-void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, spine::SkeletonRenderer* skeleton_renderer, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out)
+void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
-    if (!skeleton)
-    {
-        return;
-    }
-
-    if (skeleton_renderer)
-    {
-        GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, skeleton_renderer->render(*skeleton), world, color_tint, draw_descs_out);
-        return;
-    }
-
-    spine::SkeletonRenderer fallback_renderer;
-    GenerateIndexedVertexDataFromCommands(vertex_buffer, index_buffer, fallback_renderer.render(*skeleton), world, color_tint, draw_descs_out);
+    GeometryWriter<GuiSpineVertex, false> writer = { vertex_buffer, world, color_tint, 0, 0, 0 };
+    GenerateGeometry<GuiSpineVertex, false>(writer, skeleton, context, 0, 0);
 }
 
-void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch)
+void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint)
 {
-    // Use unclipped bounds for culling and the editor's empty vertex buffer fallback.
-    // Spine returns negative extents when no active attachments contribute.
-    float width, height;
-    if (skeleton)
-    {
-        skeleton->getBounds(bounds.minX, bounds.minY, width, height, scratch, 0);
-        if (width >= 0.0f && height >= 0.0f)
-        {
-            bounds.maxX = bounds.minX + width;
-            bounds.maxY = bounds.minY + height;
-            return;
-        }
-    }
+    GeometryWriter<SpineVertex, false> writer = { vertex_buffer, world, color_tint, 0, 0, 0 };
+    GenerateGeometry<SpineVertex, false>(writer, skeleton, context, 0, 0);
+}
 
-    bounds.minX = FLT_MAX;
-    bounds.minY = FLT_MAX;
-    bounds.maxX = -FLT_MAX;
-    bounds.maxY = -FLT_MAX;
+void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, GeometryContext* context,
+                               const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs_out,
+                               float* mesh_vertices, size_t mesh_float_count)
+{
+    GeometryWriter<SpineVertex, true> writer = { vertex_buffer, world, color_tint, &index_buffer, draw_descs_out, draw_descs_out ? draw_descs_out->Size() : 0 };
+    GenerateGeometry<SpineVertex, true>(writer, skeleton, context, mesh_vertices, mesh_float_count);
 }
 
 void MergeIndexedDrawDescs(dmArray<SpineIndexedDrawDesc>& descs)

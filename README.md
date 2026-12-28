@@ -13,7 +13,7 @@ We happily accept [pull requests](https://github.com/defold/extension-spine/comp
 
 ## Running regression tests
 
-Run the same checks as CI from the repository root with Bash, a C++11
+Run the standalone checks from the repository root with Bash, a C++11
 compiler and Python 3. These checks run without the Defold editor or the
 Automation Bridge.
 
@@ -24,7 +24,21 @@ python3 -B -m unittest discover -s tests -p test_validate_spine_automation.py
 
 The native runner compiles the Spine runtime once in a temporary directory
 and runs every `tests/native/test_*.cpp` suite. Set `CXX` to select the
-compiler. For game object and GUI integration tests, run the examples below.
+compiler.
+
+CI also tests the Defold vertex writers and render dispatch. The cache tests
+read back vertex and index buffers from Defold's null graphics adapter after
+changing attachments, slot visibility and scenes between draws in one frame.
+To include those tests locally on macOS or Linux, unpack
+the [Defold 1.14.2 SDK](https://d.defold.com/archive/stable/6e41e89fcfe6b560631b4387edbe3740c398f73c/engine/defoldsdk.zip)
+and point `DYNAMO_HOME` at its `defoldsdk` directory.
+
+```sh
+DYNAMO_HOME=/path/to/defoldsdk ./tests/native/run.sh --with-defold
+```
+
+The [Bob suite](tests/bob/README.md) checks preview geometry through the
+installed editor plugins. For game object and GUI tests, run the examples below.
 
 ## Validating the examples
 

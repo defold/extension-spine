@@ -41,7 +41,6 @@
 #include <spine/Physics.h>
 #include <spine/SkeletonData.h>
 #include <spine/Skeleton.h>
-#include <spine/SkeletonRenderer.h>
 #include <spine/Skin.h>
 
 static const dmhash_t UNIFORM_TINT = dmHashString64("tint");
@@ -71,13 +70,12 @@ struct SpineFile
     // Instance data
     spine::Skeleton*                        m_SkeletonInstance;
     spine::AnimationState*                  m_AnimationStateInstance;
-    spine::SkeletonRenderer*                m_SkeletonRenderer;
     dmArray<SpineBone>                      m_Bones;
     // Render data
     dmArray<dmSpine::SpineVertex>           m_VertexBuffer;
     dmArray<uint32_t>                       m_IndexBuffer;
     dmArray<dmSpine::SpineIndexedDrawDesc>  m_DrawDescs;
-    spine::Array<float>                     m_BoundsScratch;
+    dmSpine::GeometryContext                m_Geometry;
     uint32_t                                m_VertexBufferVersion;
     uint32_t                                m_IndexBufferVersion;
     dmhash_t                                m_CurrentSkin;
@@ -93,7 +91,6 @@ struct SpineFile
     , m_AttachmentLoader(0)
     , m_SkeletonInstance(0)
     , m_AnimationStateInstance(0)
-    , m_SkeletonRenderer(0)
     , m_VertexBufferVersion(0)
     , m_IndexBufferVersion(0)
     , m_CurrentSkin(0)
@@ -329,7 +326,6 @@ extern "C" DM_DLLEXPORT void* SPINE_LoadFromBuffer(void* spine_data, size_t spin
         return 0;
     }
 
-    file->m_SkeletonRenderer = new spine::SkeletonRenderer();
     file->m_SkeletonInstance->setupPose();
     file->m_SkeletonInstance->updateWorldTransform(spine::Physics_Pose);
 
@@ -399,7 +395,6 @@ extern "C" DM_DLLEXPORT void SPINE_Destroy(void* _file) {
         free((void*)file->m_SkinNames[i]);
 
     delete file->m_AnimationStateInstance;
-    delete file->m_SkeletonRenderer;
     delete file->m_SkeletonInstance;
     delete file->m_AnimationStateData;
     delete file->m_SkeletonData;
@@ -664,7 +659,7 @@ extern "C" DM_DLLEXPORT AABB SPINE_GetAABB(void* _file)
     if (size == 0 && file->m_SkeletonInstance)
     {
         dmSpine::SpineModelBounds bounds;
-        dmSpine::GetSkeletonBounds(file->m_SkeletonInstance, bounds, file->m_BoundsScratch);
+        dmSpine::GetSkeletonBounds(file->m_SkeletonInstance, bounds, file->m_Geometry.m_Positions, 0);
         if (bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY)
         {
             aabb.minX = bounds.minX;
@@ -792,12 +787,12 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
 
     if (use_index_buffer)
     {
-        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint, &file->m_DrawDescs);
+        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, &file->m_Geometry, transform, color_tint, &file->m_DrawDescs, 0, 0);
         MergeIndexedDrawDescs(file->m_DrawDescs);
     }
     else
     {
-        dmSpine::GenerateVertexData(file->m_VertexBuffer, file->m_SkeletonInstance, file->m_SkeletonRenderer, transform, color_tint);
+        dmSpine::GenerateVertexData(file->m_VertexBuffer, file->m_SkeletonInstance, &file->m_Geometry, transform, color_tint);
     }
 
     file->m_VertexBufferVersion++;

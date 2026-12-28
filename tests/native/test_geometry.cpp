@@ -1,0 +1,147 @@
+// Copyright 2026 The Defold Foundation
+// Licensed under the Defold License version 1.0. See LICENSE.
+
+#include <assert.h>
+#include "geometry_fixture.h"
+
+namespace spine
+{
+    SpineExtension* getDefaultExtension()
+    {
+        return new DefaultSpineExtension();
+    }
+}
+
+using namespace dmSpine;
+using namespace spine;
+
+// Inspect the exact slot data consumed by the model, editor and GUI writers.
+struct Capture
+{
+    const float* m_Source[3];
+    float        m_X[3];
+    uint32_t     m_Count;
+
+    void Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
+    {
+        assert(m_Count < 3 && geometry.m_VertexCount == 3 && geometry.m_IndexCount == 3);
+        m_Source[m_Count] = geometry.m_Positions;
+        m_X[m_Count++] = geometry.m_Positions[geometry.m_Indices[0] * 2];
+    }
+};
+
+static Capture Draw(GeometryFixture& f, Skeleton& skeleton, const ModelGeometry& geometry)
+{
+    Capture capture = {};
+    GenerateGeometry(capture, skeleton, f.m_Context, geometry.Positions(f.m_Cache), geometry.m_MeshFloatCount);
+    return capture;
+}
+
+// A scene replacement after culling can have exactly the same mesh sizes.
+// Neither the positions from culling nor a previous pass may be reused.
+static void TestReplacement()
+{
+    GeometryFixture f;
+    f.AddMesh("mesh", 8);
+    Skeleton first(f.m_Data), second(f.m_Data);
+    first.updateWorldTransform(Physics_None);
+    second.setX(25);
+    second.updateWorldTransform(Physics_None);
+    ModelGeometry model = {};
+    SpineModelBounds bounds;
+    GetModelBounds(&first, bounds, f.m_Context.m_Positions, f.m_Cache, model, UINT32_MAX);
+    assert(!model.m_MeshFloatCount);
+    assert(!model.BeginDraw(1));
+    assert(Draw(f, first, model).m_X[0] == 8);
+
+    f.m_Cache.BeginFrame();
+    GetModelBounds(&first, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
+    assert(model.m_MeshFloatCount == 6);
+    model.Invalidate();
+    assert(!model.BeginDraw(2));
+    assert(Draw(f, second, model).m_X[0] == 33);
+    assert(model.BeginDraw(2));
+    model.Invalidate();
+    assert(!model.BeginDraw(2));
+    assert(Draw(f, first, model).m_X[0] == 8);
+}
+
+// Hidden slots and attachments affect bounds but consume no cached XY pairs.
+// A change of visibility between culling and draw must not shift later meshes.
+static void TestTransparentMeshes()
+{
+    GeometryFixture f;
+    f.AddMesh("hidden slot", -20);
+    f.AddMesh("visible", 8);
+    f.AddMesh("hidden mesh", 42)->getColor().a = 0;
+    f.AddMesh("last", 12);
+    Skeleton skeleton(f.m_Data);
+    skeleton.getSlots()[0]->getPose().getColor().a = 0;
+    skeleton.updateWorldTransform(Physics_None);
+    ModelGeometry model = {};
+    model.BeginDraw(1);
+    SpineModelBounds bounds;
+    GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
+    assert(bounds.minX == -20 && bounds.maxX == 42 && bounds.maxY == 4);
+    assert(f.m_Cache.Size() == 12 && model.m_MeshFloatCount == 12);
+
+    // Simulate later components growing the world buffer before dispatch.
+    f.m_Cache.Append(1024);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        Capture draw = Draw(f, skeleton, model);
+        assert(draw.m_Count == 2 && draw.m_X[0] == 8 && draw.m_X[1] == 12);
+        assert(draw.m_Source[0] == f.m_Cache.At(0) && draw.m_Source[1] == f.m_Cache.At(6));
+    }
+
+    skeleton.getSlots()[0]->getAppliedPose().getColor().a = 1;
+    model.Invalidate();
+    Capture draw = Draw(f, skeleton, model);
+    assert(draw.m_Count == 3 && draw.m_X[0] == -20 && draw.m_X[1] == 8 && draw.m_X[2] == 12);
+}
+
+// A brief drop in demand must preserve capacity. A sustained drop should
+// release the peak allocation even when a smaller group stays on screen.
+static void TestCacheLifetime()
+{
+    GeometryFixture f;
+    MeshAttachment* mesh = f.AddMesh("mesh", 5);
+    Skeleton skeleton(f.m_Data);
+    skeleton.updateWorldTransform(Physics_None);
+    ModelGeometry model = {};
+    model.BeginDraw(1);
+    SpineModelBounds bounds;
+    mesh->getColor().a = 0;
+    GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
+    assert(bounds.maxX == 5 && !f.m_Cache.Capacity() && Draw(f, skeleton, model).m_Count == 0);
+    mesh->getColor().a = 1;
+    f.m_Cache.Append(4096);
+    size_t peak = f.m_Cache.Capacity();
+    f.m_Cache.BeginFrame();
+    for (uint32_t i = 0; i < GEOMETRY_CACHE_IDLE_FRAMES; ++i)
+    {
+        GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
+        assert(f.m_Cache.Capacity() == peak && Draw(f, skeleton, model).m_X[0] == 5);
+        f.m_Cache.BeginFrame();
+    }
+
+    assert(f.m_Cache.Capacity() >= 6 && f.m_Cache.Capacity() < peak);
+    for (uint32_t i = 0; i < GEOMETRY_CACHE_IDLE_FRAMES; ++i)
+    {
+        assert(f.m_Cache.Capacity());
+        f.m_Cache.BeginFrame();
+    }
+
+    assert(!f.m_Cache.Capacity());
+    GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
+    assert(Draw(f, skeleton, model).m_X[0] == 5);
+}
+
+int main()
+{
+    Bone::setYDown(false);
+    TestReplacement();
+    TestTransparentMeshes();
+    TestCacheLifetime();
+    return 0;
+}
