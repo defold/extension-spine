@@ -28,6 +28,7 @@
 #include <spine/SkeletonRenderer.h>
 #include <spine/Skin.h>
 #include <spine/Slot.h>
+#include <spine/SlotData.h>
 
 #include <string.h> // memset
 
@@ -600,7 +601,6 @@ namespace dmSpine
 
     static bool SetupComponentFromScene(SpineModelWorld* world, SpineModelComponent* component, SpineSceneResource* spine_scene, bool create_bones, bool play_default_animation)
     {
-        component->m_ScriptValues.SetSize(0);
         component->m_SceneData = RetainSceneData(spine_scene);
         SpineSceneData* scene_data = component->m_SceneData;
         component->m_SkeletonInstance = new spine::Skeleton(*scene_data->m_Skeleton);
@@ -1873,23 +1873,62 @@ namespace dmSpine
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static bool OnResourceReloaded(SpineModelWorld* world, SpineModelComponent* component, int index, bool force_rebuild)
+    // Scripted base values outlive the one-shot IK queue. Their property IDs
+    // contain indices, which can change when a rig is re-exported.
+    static void RemapScriptValues(SpineModelComponent* component, spine::SkeletonData& replacement)
     {
-        (void)index;
+        dmArray<ScriptValue>& values = component->m_ScriptValues;
+        for (uint32_t i = values.Size(); i > 0; --i)
+        {
+            ScriptValue& value = values[i - 1];
+            spine::Property property = PropertyType(value.m_PropertyId);
+            uint32_t index = (uint32_t)value.m_PropertyId;
+            int next = -1;
+            if (property == spine::Property_X || property == spine::Property_Y)
+            {
+                spine::BoneData* bone = replacement.findBone(component->m_SceneData->m_Skeleton->getBones()[index]->getName());
+                if (bone)
+                    next = bone->getIndex();
+            }
+            else
+            {
+                spine::SlotData* slot = replacement.findSlot(component->m_SceneData->m_Skeleton->getSlots()[index]->getName());
+                if (slot)
+                    next = slot->getIndex();
+            }
+            if (next < 0)
+                values.EraseSwap(i - 1);
+            else
+                value.m_PropertyId = ((spine::PropertyId)property << 32) | next;
+        }
+    }
+
+    static bool OnResourceReloaded(SpineModelWorld* world, SpineModelComponent* component)
+    {
         SpineSceneResource* spine_scene = GetSpineScene(component);
         if (!spine_scene)
             return false;
-        if (!force_rebuild && component->m_SceneData == spine_scene->m_Data)
+        if (component->m_SceneData == spine_scene->m_Data)
+        {
+            // Material and blend changes affect batching, but the live skeleton
+            // still owns the scripted slot colors and attachments.
+            component->m_ReHash = 1;
+            bool has_bones = component->m_RebuildBonesPending || !component->m_BoneInstances.Empty();
+            if (has_bones != component->m_Resource->m_CreateGoBones)
+                ScheduleBoneRebuild(component);
             return true;
+        }
 
         dmArray<dmhash_t> skin_ids;
         CaptureSkinIds(component->m_Skin, skin_ids);
         TrackReload<SpineAnimationTrack> tracks(*component, component->m_AnimationTracks, component->m_Callbacks);
+        RemapScriptValues(component, *spine_scene->m_Data->m_Skeleton);
 
         component->ReleaseInstance();
         ScheduleBoneRebuild(component);
         if (!SetupComponentFromScene(world, component, spine_scene, false, false))
         {
+            component->m_ScriptValues.SetSize(0);
             ClearIKTargetBindings(component);
             return false;
         }
@@ -1900,6 +1939,8 @@ namespace dmSpine
             dmLogWarning("Keeping the configured Spine skin after reload because skin '%s' no longer exists",
                          dmHashReverseSafe64(missing));
 
+        for (uint32_t i = 0; i < component->m_ScriptValues.Size(); ++i)
+            RestoreScriptValue(*component->m_SkeletonInstance, component->m_ScriptValues[i]);
         tracks.Restore(SpineEventListener, component, [&]() { ApplyAnimations(component); });
         RebindIKTargets(component, component->m_IKTargets);
         RebindIKTargets(component, component->m_IKTargetPositions);
@@ -1916,7 +1957,7 @@ namespace dmSpine
         int index = *params.m_UserData;
         SpineModelComponent* component = GetComponentFromIndex(world, index);
         component->m_Resource = (SpineModelResource*)params.m_Resource;
-        (void)OnResourceReloaded(world, component, index, true);
+        (void)OnResourceReloaded(world, component);
     }
 
     dmGameObject::PropertyResult CompSpineModelGetProperty(const dmGameObject::ComponentGetPropertyParams& params, dmGameObject::PropertyDesc& out_value)
@@ -2140,6 +2181,7 @@ namespace dmSpine
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
                 SpineSceneResource* spine_scene_old_override = component->m_SpineScene;
+                component->m_ScriptValues.SetSize(0);
                 ClearIKTargetBindings(component);
                 ClearAnimationTrackBindings(component);
                 component->ReleaseInstance();
@@ -2175,7 +2217,7 @@ namespace dmSpine
             SpineModelComponent* component = components[i];
             if (component && GetSpineScene(component) == reloaded && component->m_SceneData != reloaded->m_Data)
             {
-                if (!OnResourceReloaded(world, component, i, false))
+                if (!OnResourceReloaded(world, component))
                     dmLogError("Failed to rebuild Spine model after scene resource reload");
             }
         }

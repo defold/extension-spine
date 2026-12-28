@@ -100,8 +100,44 @@ static bool TestCopyLifetime(int& live)
     return true;
 }
 
+static bool TestClearActiveSkin()
+{
+    using namespace spine;
+    using namespace dmSpine;
+    SkeletonData data;
+    data.getBones().add(new BoneData(0, "root", 0));
+    data.getSlots().add(new SlotData(0, "tint", *data.getBones()[0]));
+    SlotData* slot = new SlotData(1, "hat", *data.getBones()[0]);
+    slot->setAttachmentName("hat");
+    data.getSlots().add(slot);
+    Skin base("default"), source("source"), worn("worn");
+    data.setDefaultSkin(&base);
+    base.setAttachment(1, "hat", new PointAttachment("default-hat"));
+    source.setAttachment(1, "hat", new PointAttachment("custom-hat"));
+    worn.addSkin(source);
+    Skeleton skeleton(data);
+    skeleton.setSkin(&worn);
+    SlotPose& tint = skeleton.getSlots()[0]->getPose();
+    tint.getColor().set(0.25f, 0.5f, 1, 0.4f);
+    tint.setSequenceIndex(3);
+    Array<Slot*>& order = skeleton.getDrawOrder().getPose();
+    order[0] = skeleton.getSlots()[1];
+    order[1] = skeleton.getSlots()[0];
+
+    Array<Attachment*> retained;
+    ClearSkinAttachments(retained, &skeleton, &worn);
+    return skeleton.getSlots()[1]->getPose().getAttachment() == base.getAttachment(1, "hat") &&
+           tint.getColor().r == 0.25f && tint.getColor().a == 0.4f &&
+           tint.getSequenceIndex() == 3 && order[0] == skeleton.getSlots()[1];
+}
+
 int main()
 {
+    if (!TestClearActiveSkin())
+    {
+        fprintf(stderr, "Clearing the active skin changed unrelated slot state or lost its fallback attachment\n");
+        return EXIT_FAILURE;
+    }
     int live = 0;
     if (TestCopyLifetime(live) && live == 0)
         return EXIT_SUCCESS;

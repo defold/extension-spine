@@ -31,6 +31,8 @@ local automation_exercise_receivers = {
 	basic_animation_proxy = "basic_animation:/go#basic_animation",
 	gui_mix_skins_proxy = "gui_mix_skins:/go_gui#main",
 	gui_spine_demo_proxy = "gui_spine_demo:/go_gui#main",
+	additive_drift_test_proxy = "additive_drift_test:/tests#tests",
+	instances = "instances:/go#reload",
 	swap_spinescene_proxy = "swap_spinescene:/root#controller",
 }
 
@@ -98,13 +100,13 @@ local function register_automation_commands()
 		}
 	end)
 
-	automation.command(AUTOMATION_EXERCISE_COMMAND, function()
+	automation.command(AUTOMATION_EXERCISE_COMMAND, function(data)
 		local receiver = automation_exercise_receivers[examples[current_example].proxy_id]
 		if not receiver then
 			error("the current example has no automation-only exercise")
 		end
 
-		msg.post(receiver, "run_automation_regression")
+		msg.post(receiver, "run_automation_regression", data)
 		return {
 			accepted = true,
 			index = current_example,

@@ -94,8 +94,8 @@ EXAMPLES = (
     Example(15, "Swap Spine Scenes", "swap_spinescene_proxy", 3, observe_seconds=4.25, exercise="swap"),
     Example(16, "Bone Scene Swap Test", "bone_scene_swap_test_proxy", 0, label_contains="PASS: all issue #300 regression checks"),
     # 28 test models, seven tint pairs and the IK target created on the third update.
-    Example(17, "Additive Drift Test", "additive_drift_test_proxy", 43, label_contains="PASS: all Spine issue #325 regression tests"),
-    Example(18, "Instances", "instances", 6),
+    Example(17, "Additive Drift Test", "additive_drift_test_proxy", 43, label_contains="PASS: all Spine issue #325 regression tests", exercise="additive_reload"),
+    Example(18, "Instances", "instances", 6, exercise="model_reload"),
     Example(19, "Bones", "bones", 2, observe_seconds=1.1, exercise="bones"),
     Example(20, "Performance Test", "performance_test_proxy", 1800, label_contains="Spineboy models: 1800", observe_seconds=0.4),
     Example(21, "Draw Passes", "draw_passes_proxy", 1000, observe_seconds=3.5),
@@ -542,7 +542,7 @@ def exercise_shared_skin(
     cleared_token = f"{implementation} shared skin last-reference clear completed"
     attachment_token = f"{implementation} shared skin attachment restored: {restoration}"
     passed_token = f"{implementation} shared skin regression passed: instances={instance_count}"
-    render_before = capture(game, artifact_prefix.with_name(f"{artifact_prefix.name}-before.png"))
+    render_before = capture(game, artifact_prefix.with_name(f"{artifact_prefix.name}-shared-skin-render-before.png"))
     command = game.command(EXERCISE_CURRENT_COMMAND, {}, timeout=timeout)
     observed = wait_for_log_tokens(
         game,
@@ -550,7 +550,7 @@ def exercise_shared_skin(
         (cleared_token, attachment_token, passed_token),
         timeout=min(timeout, 12.0),
     )
-    render_after = capture(game, artifact_prefix.with_name(f"{artifact_prefix.name}-after.png"))
+    render_after = capture(game, artifact_prefix.with_name(f"{artifact_prefix.name}-shared-skin-render-after.png"))
     render_difference = compare_captures(game, render_before, render_after)
     if render_difference["maximum"] <= 0.00001:
         raise AssertionError(
@@ -594,6 +594,17 @@ def pre_wait_exercise(
         evidence["observed_log_lines"] = wait_for_log_tokens(
             game, log_start, ("GUI bone reload regression passed",), timeout=timeout
         )
+    elif example.exercise in ("model_reload", "additive_reload"):
+        if example.exercise == "additive_reload":
+            applied, reloaded = "Scripted additive bases applied", "Scripted additive bases reloaded"
+        else:
+            applied, reloaded = "Spine slot overrides applied", "Spine model descriptor reloaded"
+        game.command(EXERCISE_CURRENT_COMMAND, {}, timeout=timeout)
+        wait_for_log_tokens(game, log_start, (applied,), timeout=timeout)
+        game.wait_frames(2, timeout=timeout)
+        evidence["scripted_slots"] = capture(game, artifact_prefix.with_name(f"{artifact_prefix.name}-scripted.png"))
+        game.command(EXERCISE_CURRENT_COMMAND, {"reload": True}, timeout=timeout)
+        wait_for_log_tokens(game, log_start, (reloaded,), timeout=timeout)
     elif example.exercise == "swap":
         evidence["gui_node_count_before"] = game.count(kind="gui_node")
         evidence["shared_skin"] = exercise_shared_skin(
@@ -671,7 +682,7 @@ def validate_example(
             example,
             log_start,
             timeout,
-            output / f"{slug}-shared-skin-render",
+            output / slug,
         )
         evidence["frames_waited"] = wait_engine_seconds(game, example.observe_seconds, timeout)
         post_wait_assertions(game, example, evidence, timeout)
@@ -684,6 +695,13 @@ def validate_example(
             result["screenshot_before"],
             result["screenshot_after"],
         )
+        if example.exercise in ("model_reload", "additive_reload"):
+            # The static models are on the left, away from the navigation UI.
+            scripted = evidence["scripted_slots"]
+            if compare_captures(game, result["screenshot_before"], scripted)["left_half"] <= 0.00001:
+                raise AssertionError("Scripted slot changes were not visible before reload")
+            if compare_captures(game, scripted, result["screenshot_after"])["left_half"] > 0.00001:
+                raise AssertionError("Reload changed the scripted tint or hidden attachment")
         if require_visual_change and result["visual_difference"]["maximum"] <= visual_threshold:
             raise AssertionError(
                 f"visual difference {result['visual_difference']['maximum']:.8f} did not exceed {visual_threshold:.8f}"

@@ -6,6 +6,10 @@ embedded_instances {
   "  id: \"my\"\n"
   "  component: \"/examples/instances/instance.gui\"\n"
   "}\n"
+  "components {\n"
+  "  id: \"reload\"\n"
+  "  component: \"/examples/instances/reload.script\"\n"
+  "}\n"
   ""
 }
 embedded_instances {

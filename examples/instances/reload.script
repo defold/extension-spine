@@ -1,0 +1,13 @@
+-- The GUI keeps person_1's scene loaded while only its model is recreated.
+function on_message(self, message_id, message)
+	if message_id ~= hash("run_automation_regression") then return end
+	if message.reload then
+		local model = "/examples/instances/person_1/person_1.spinemodelc"
+		resource.set(model, resource.load(model))
+		print("Spine model descriptor reloaded")
+	else
+		spine.set_slot_color("/go1#person_1", "order_person_1", vmath.vector4(0, 0, 1, 1))
+		spine.set_attachment("/go2#person_1", "order_person_1", nil)
+		print("Spine slot overrides applied")
+	end
+end

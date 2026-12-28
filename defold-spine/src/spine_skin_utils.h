@@ -3,6 +3,7 @@
 #include <spine/Array.h>
 #include <spine/Attachment.h>
 #include <spine/Skeleton.h>
+#include <spine/SkeletonData.h>
 #include <spine/Skin.h>
 #include <spine/Slot.h>
 
@@ -10,7 +11,7 @@ namespace dmSpine
 {
     // Clearing the last skin owner also clears matching poses on the caller.
     // Other skeletons keep their current poses until they change them.
-    static inline void DetachAttachment(spine::Skeleton* skeleton, spine::Attachment* attachment)
+    static inline void ReplaceAttachment(spine::Skeleton* skeleton, spine::Attachment* attachment, spine::Attachment* replacement)
     {
         spine::Array<spine::Slot*>& slots = skeleton->getSlots();
         for (size_t i = 0; i < slots.size(); ++i)
@@ -19,11 +20,11 @@ namespace dmSpine
             spine::SlotPose& applied_pose = slots[i]->getAppliedPose();
             if (pose.getAttachment() == attachment)
             {
-                pose.setAttachment(0);
+                pose.setAttachment(replacement);
             }
             if (&applied_pose != &pose && applied_pose.getAttachment() == attachment)
             {
-                applied_pose.setAttachment(0);
+                applied_pose.setAttachment(replacement);
             }
         }
     }
@@ -67,6 +68,8 @@ namespace dmSpine
 
     static inline void ClearSkinAttachments(spine::Array<spine::Attachment*>& retained, spine::Skeleton* skeleton, spine::Skin* skin)
     {
+        const bool active = skeleton->getSkin() == skin;
+        spine::Skin* fallback = skeleton->getData().getDefaultSkin();
         // Restart iteration after every removal because AttachmentMap iterators
         // are invalidated by removeAttachment. This also identifies
         // the final skin reference when one attachment has multiple entries.
@@ -80,10 +83,15 @@ namespace dmSpine
 
             spine::Skin::AttachmentMap::Entry entry = entries.next();
             spine::Attachment* attachment = entry._attachment;
-            if (attachment && attachment->getSkinRefCount() == 1)
+            if (attachment && (active || attachment->getSkinRefCount() == 1))
             {
-                RetainOriginal(retained, attachment);
-                DetachAttachment(skeleton, attachment);
+                if (attachment->getSkinRefCount() == 1)
+                    RetainOriginal(retained, attachment);
+                // Refresh only the removed attachment. Resetting the slot
+                // pose would also discard scripted colors and draw order.
+                spine::Attachment* replacement = active && fallback && fallback != skin
+                    ? fallback->getAttachment(entry._slotIndex, entry._placeholder) : 0;
+                ReplaceAttachment(skeleton, attachment, replacement);
             }
 
             skin->removeAttachment(entry._slotIndex, entry._placeholder);
@@ -92,10 +100,7 @@ namespace dmSpine
         skin->getBones().clear();
         skin->getConstraints().clear();
 
-        if (skeleton->getSkin() == skin)
-        {
+        if (active)
             skeleton->updateCache();
-            skeleton->setupPoseSlots();
-        }
     }
 }

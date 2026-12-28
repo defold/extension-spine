@@ -347,6 +347,37 @@ local function set_alpha(model, alpha)
     spine.set_slot_color(model.url, "tint", vmath.vector4(1, 1, 1, alpha))
 end
 
+-- Run after the other checks, since reloading replaces every model's bone IDs.
+function on_message(self, message_id, message)
+    if message_id ~= hash("run_automation_regression") then return end
+    if not message.reload then
+        local model = create_model(vmath.vector3(200, 470, 0))
+        self.reload_model = model
+        spine.set_slot_color(model.url, "tint", vmath.vector4(0.3, 0.6, 1, 0.4))
+        set_ik_position(model, 100, 20)
+        play(model, "target_5", ADD)
+        play(model, "alpha_06", add({ track = 3, alpha = 0.5 }))
+        print("Scripted additive bases applied")
+        return
+    end
+
+    local function check_target(bone)
+        local position = go.get_position(bone)
+        check_near(position.x, 105, "additive IK x")
+        check_near(position.y, 20, "additive IK y")
+    end
+    local bone = spine.get_go(self.reload_model.url, "ik_target")
+    check_target(bone)
+    local scene = "/examples/additive_drift_test/additive_drift_test.spinescenec"
+    resource.set(scene, resource.load(scene))
+    timer.delay(0, true, function(self, handle)
+        if go.exists(bone) then return end
+        timer.cancel(handle)
+        check_target(spine.get_go(self.reload_model.url, "ik_target"))
+        print("Scripted additive bases reloaded")
+    end)
+end
+
 -- Lua can't read a slot color back, so these are compared by eye.
 -- The left model of each pair only has the expected alpha set, the right one gets there with an additive animation.
 local tints = {
