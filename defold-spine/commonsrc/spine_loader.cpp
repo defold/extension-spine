@@ -2,12 +2,14 @@
 
 #include <limits.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/gamesys/resources/res_textureset.h>
 
+#include <spine/Bone.h>
 #include <spine/BoundingBoxAttachment.h>
 #include <spine/ClippingAttachment.h>
 #include <spine/Extension.h>
@@ -16,10 +18,12 @@
 #include <spine/PointAttachment.h>
 #include <spine/RegionAttachment.h>
 #include <spine/Sequence.h>
+#include <spine/Skeleton.h>
 #include <spine/SkeletonBinary.h>
 #include <spine/SkeletonData.h>
 #include <spine/SkeletonJson.h>
 #include <spine/Skin.h>
+#include <spine/Slot.h>
 
 #if 0
 #define DEBUGLOG(...) dmLogWarning("DEBUG: " __VA_ARGS__)
@@ -27,11 +31,239 @@
 #define DEBUGLOG(...)
 #endif
 
+namespace dmSpine
+{
+    struct SkeletonStorage
+    {
+        template <typename T>
+        struct Block
+        {
+            unsigned char* m_Data;
+            size_t         m_Remaining;
+            size_t         m_Used;
+
+            void* Take(size_t size);
+            bool Matches(spine::Array<T*>& objects) const
+            {
+                if (!m_Data)
+                {
+                    return true;
+                }
+
+                if (m_Remaining || objects.size() != m_Used / sizeof(T))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0; i < objects.size(); ++i)
+                {
+                    if ((void*)objects[i] != m_Data + i * sizeof(T))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            bool Contains(const void* ptr) const
+            {
+                return (uintptr_t)ptr - (uintptr_t)m_Data < m_Used;
+            }
+
+        };
+
+        Block<spine::Bone> m_Bones;
+        Block<spine::Slot> m_Slots;
+    };
+
+    // Each array lives exactly as long as its skeleton. Keep them separate:
+    // a combined allocation crosses the large-allocation threshold on macOS
+    // even for Spineboy. Deforms, child arrays and tracks grow independently.
+    template <typename T>
+    void* SkeletonStorage::Block<T>::Take(size_t size)
+    {
+        if (size != sizeof(T) || !m_Remaining)
+        {
+            return 0;
+        }
+
+        // calloc provides the base alignment. sizeof(T) already includes the
+        // padding needed to align every element of an array of T.
+        static_assert(alignof(T) <= alignof(max_align_t), "Spine storage needs an aligned allocator");
+        if (!m_Data)
+        {
+            if (m_Remaining <= SIZE_MAX / sizeof(T))
+            {
+                m_Data = (unsigned char*)calloc(m_Remaining, sizeof(T));
+            }
+
+            if (!m_Data)
+            {
+                m_Remaining = 0;
+                return 0;
+            }
+        }
+
+        unsigned char* ptr = m_Data + m_Used;
+        m_Used += sizeof(T);
+        --m_Remaining;
+        return ptr;
+    }
+
+    // The runtime has one allocator for all scenes and threads. Restrict
+    // packing to the construction of one model, and suppress individual
+    // frees only while that same model is being destroyed.
+    struct SkeletonStorageScope;
+    static thread_local SkeletonStorageScope* g_SkeletonScope = 0;
+
+    struct SkeletonStorageScope
+    {
+        SkeletonStorageScope* m_Previous;
+        SkeletonStorage*      m_Storage;
+        const char*           m_Source;
+
+        explicit SkeletonStorageScope(SkeletonStorage* storage)
+        : m_Previous(g_SkeletonScope), m_Storage(storage), m_Source(0)
+        {
+            g_SkeletonScope = this;
+        }
+
+        ~SkeletonStorageScope()
+        {
+            g_SkeletonScope = m_Previous;
+        }
+
+        // Spine 4.3 tags Bone and Slot new expressions with their source.
+        // Never pack another allocation by size alone. For example, an Array
+        // of 35 pointers is also 280 bytes and may be reallocated later.
+        bool IsSkeletonSource(const char* file)
+        {
+            if (!file)
+            {
+                return false;
+            }
+
+            if (file == m_Source)
+            {
+                return true;
+            }
+
+            const char* name = file;
+            for (const char* p = file; *p; ++p)
+            {
+                if (*p == '/' || *p == '\\')
+                {
+                    name = p + 1;
+                }
+            }
+
+            if (strcmp(name, "Skeleton.cpp") != 0)
+            {
+                return false;
+            }
+
+            m_Source = file;
+            return true;
+        }
+
+    };
+
+    struct ModelExtension : spine::DefaultSpineExtension
+    {
+        void* _calloc(size_t size, const char* file, int line) override
+        {
+            SkeletonStorageScope* scope = g_SkeletonScope;
+            if (scope && scope->m_Storage && (size == sizeof(spine::Bone) || size == sizeof(spine::Slot)) && scope->IsSkeletonSource(file))
+            {
+                // Both types can have the same size. Skeleton constructs the
+                // bones first, followed by the slots. Each has a fixed count.
+                if (void* ptr = scope->m_Storage->m_Bones.Take(size))
+                {
+                    return ptr;
+                }
+
+                if (void* ptr = scope->m_Storage->m_Slots.Take(size))
+                {
+                    return ptr;
+                }
+            }
+
+            return DefaultSpineExtension::_calloc(size, file, line);
+        }
+
+        void _free(void* ptr, const char* file, int line) override
+        {
+            SkeletonStorage* storage = g_SkeletonScope ? g_SkeletonScope->m_Storage : 0;
+            if (storage && (storage->m_Bones.Contains(ptr) || storage->m_Slots.Contains(ptr)))
+            {
+                return;
+            }
+
+            DefaultSpineExtension::_free(ptr, file, line);
+        }
+
+    };
+
+    spine::Skeleton* NewModelSkeleton(spine::SkeletonData& data, SkeletonStorage*& storage)
+    {
+        // Pooling needs one descriptor and one block per nonempty group.
+        // Keep ordinary allocation when the descriptor cancels the savings.
+        const size_t bones = data.getBones().size();
+        const size_t slots = data.getSlots().size();
+        const size_t pooled_allocations = 1 + (bones != 0) + (slots != 0);
+        storage = bones + slots > pooled_allocations ? (SkeletonStorage*)calloc(1, sizeof(SkeletonStorage)) : 0;
+        if (storage)
+        {
+            storage->m_Bones.m_Remaining = bones;
+            storage->m_Slots.m_Remaining = slots;
+        }
+
+        spine::Skeleton* skeleton;
+        {
+            SkeletonStorageScope scope(storage);
+            skeleton = new spine::Skeleton(data);
+        }
+        if (storage && !storage->m_Bones.m_Data && !storage->m_Slots.m_Data)
+        {
+            // The runtime used its ordinary allocator for the entire skeleton.
+            free(storage);
+            storage = 0;
+        }
+        if (storage)
+        {
+            // If allocation sites change in a future runtime, do not keep
+            // storage for anything other than the skeleton-owned objects.
+            if (!storage->m_Bones.Matches(skeleton->getBones()) || !storage->m_Slots.Matches(skeleton->getSlots()))
+            {
+                DeleteSkeleton(skeleton, storage);
+                storage = 0;
+                return new spine::Skeleton(data);
+            }
+        }
+        return skeleton;
+    }
+
+    void DeleteSkeleton(spine::Skeleton* skeleton, SkeletonStorage* storage)
+    {
+        {
+            SkeletonStorageScope scope(storage);
+            delete skeleton; // Run all destructors before returning the blocks.
+        }
+        if (storage)
+        {
+            free(storage->m_Bones.m_Data);
+            free(storage->m_Slots.m_Data);
+            free(storage);
+        }
+    }
+}
+
 namespace spine
 {
     SpineExtension* getDefaultExtension()
     {
-        return new DefaultSpineExtension();
+        return new dmSpine::ModelExtension();
     }
 }
 

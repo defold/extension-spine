@@ -240,6 +240,12 @@ Spine nodes in a GUI work the same way, using `gui.set_spine_skin()` and `gui.ge
 Slot, skeleton and attachment colors have 8 bits per channel, and values outside 0 to 1 are clamped. This doesn't apply to `tint`.
 
 
+### Custom vertex shaders
+
+Spine models use a 28-byte vertex with `position` (float3), `texcoord0` (normalized unsigned short2), `color` and `darkcolor` (normalized RGBA8), and `page_index` (float). Declare both colors as `vec4`. Read the dark tint from `darkcolor.rgb`. Its alpha channel is always 1.
+
+Both colors are unpremultiplied. The default vertex shader in `/defold-spine/assets/spine.vp` multiplies both RGB values by `color.a` once. GUI Spine nodes use the engine's GUI vertex format.
+
 ### The bone hierarchy
 
 The individual bones in the Spine skeleton are represented internally as game objects. In the *Outline* view of the Spine model component, the full hierarchy is visible. You can see each bone's name and its place in the skeleton hierarchy.

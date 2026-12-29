@@ -738,7 +738,14 @@ static void UpdateRenderData(SpineFile* file, const dmVMath::Matrix4& transform,
 
     if (use_index_buffer)
     {
-        dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, &file->m_Geometry, transform, color_tint, &file->m_DrawDescs, 0, 0);
+        if (!dmSpine::GenerateIndexedVertexData(file->m_VertexBuffer, file->m_IndexBuffer, file->m_SkeletonInstance, &file->m_Geometry,
+                                               transform, color_tint, &file->m_DrawDescs, 0, 0, 0))
+        {
+            dmLogError("Spine preview buffers could not grow within the 32-bit size limit.");
+            file->m_DrawDescs.SetSize(0);
+            file->m_VertexBuffer.SetSize(0);
+            file->m_IndexBuffer.SetSize(0);
+        }
         MergeIndexedDrawDescs(file->m_DrawDescs);
     }
     else

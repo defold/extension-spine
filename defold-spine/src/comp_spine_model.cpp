@@ -45,6 +45,7 @@
 #include <gameobject/gameobject_ddf.h>
 
 #include <common/vertices.h>
+#include <common/spine_loader.h>
 #include "spine_gui_common.h"
 
 
@@ -133,7 +134,7 @@ namespace dmSpine
         dmArray<SpineGeometryCacheEntry>        m_GeometryCache;        // Indexed by logical component pool index
         dmArray<SpinePendingCacheHit>           m_PendingCacheHits;     // Cache hits of the current dispatch
         dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached draw descriptors (inherit blend mode)
-        dmArray<uint8_t>                        m_PackedIndexBufferData;
+        dmArray<uint16_t>                       m_Indices16;
         dmArray<SpineIndexedDrawDesc>           m_DrawDescBuffer;
         dmResource::HFactory                    m_Factory;
         uint32_t                                m_RenderObjectsInUse;
@@ -141,8 +142,12 @@ namespace dmSpine
         uint32_t                                m_LastRepeatFrameId;    // Last frame a component was drawn by more than one dispatch
         uint32_t                                m_PassIndex;            // Current dispatch slot within the frame
         uint32_t                                m_UploadSerial;         // Incremented for every vertex upload, identifies the contents of m_VertexBuffer
+        uint32_t                                m_BatchedModelCount;    // Models processed through the current batch
+        uint32_t                                m_VertexGrowthBatches;  // Batches that outgrew the vertex buffer in this dispatch
         uint8_t                                 m_Is16BitIndex : 1;
         uint8_t                                 m_PassReferenced : 1;   // Cache entries point into the current pass, so it must be kept for the frame
+        uint8_t                                 m_BufferOverflow : 1;
+        uint8_t                                 m_UpdatePending : 1;    // Late update ran since the last render submission
     };
 
     // The slot the current dispatch generates into
@@ -184,6 +189,7 @@ namespace dmSpine
         world->m_PassIndex = 0;
         world->m_UploadSerial = 0;
         world->m_PassReferenced = 0;
+        world->m_UpdatePending = 0;
         world->m_Passes.SetCapacity(1);
         world->m_Passes.Push(new SpinePassGeometry());
 
@@ -603,7 +609,7 @@ namespace dmSpine
         component->m_Geometry.Invalidate();
         component->m_SceneData = RetainSceneData(spine_scene);
         SpineSceneData* scene_data = component->m_SceneData;
-        component->m_SkeletonInstance = new spine::Skeleton(*scene_data->m_Skeleton);
+        component->m_SkeletonInstance = NewModelSkeleton(*scene_data->m_Skeleton, component->m_SkeletonStorage);
         if (!component->m_SkeletonInstance)
         {
             dmLogError("Failed to create skeleton instance");
@@ -1120,6 +1126,35 @@ namespace dmSpine
     }
 
 
+    static bool BeginModelUpdate(SpineModelWorld* world)
+    {
+        // We only know a render was skipped when another update arrives.
+        // Defer bounds until rendering resumes, but keep advancing the pose.
+        const bool update_bounds = !world->m_UpdatePending;
+        world->m_UpdatePending = 1;
+        world->m_FrameMeshVertices.BeginFrame();
+        return update_bounds;
+    }
+
+    static void UpdateWorldTransformAndBounds(SpineModelWorld* world, SpineModelComponent& component, float dt, bool update_bounds)
+    {
+        spine::Skeleton* skeleton = component.m_SkeletonInstance;
+        skeleton->update(dt);
+        skeleton->updateWorldTransform(spine::Physics_Update);
+
+        if (!update_bounds)
+        {
+            component.m_Geometry.Invalidate();
+            return;
+        }
+
+        // Visit the bones and slots again while the pose is still hot. The
+        // frame ID advances at render submission, so it names the last draw.
+        GetModelBounds(skeleton, component.m_Bounds, world->m_GeometryContext.m_Positions,
+                       world->m_FrameMeshVertices, component.m_Geometry, world->m_FrameId);
+        component.m_Geometry.m_BoundsValid = true;
+    }
+
     dmGameObject::UpdateResult CompSpineModelLateUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)
     {
         SpineModelWorld* world = (SpineModelWorld*)params.m_World;
@@ -1129,6 +1164,7 @@ namespace dmSpine
         dmArray<SpineModelComponent*>& components = world->m_Components.GetRawObjects();
         const uint32_t count = components.Size();
         DM_PROPERTY_ADD_U32(rmtp_SpineComponents, count);
+        const bool update_bounds = BeginModelUpdate(world);
         bool transforms_updated = false;
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -1160,8 +1196,7 @@ namespace dmSpine
 
             ApplyIKTargets(&component, true);
 
-            component.m_SkeletonInstance->update(dt);
-            component.m_SkeletonInstance->updateWorldTransform(spine::Physics_Update);
+            UpdateWorldTransformAndBounds(world, component, dt, update_bounds);
 
             // Update the game world objects
             transforms_updated |= UpdateBones(&component);
@@ -1229,36 +1264,25 @@ namespace dmSpine
         return world->m_Is16BitIndex ? dmGraphics::TYPE_UNSIGNED_SHORT : dmGraphics::TYPE_UNSIGNED_INT;
     }
 
-    static void PackIndexBufferData(SpineModelWorld* world)
+    static const void* GetIndexBufferData(SpineModelWorld* world)
     {
         const dmArray<uint32_t>& indices = CurrentPass(world)->m_Indices;
-        uint32_t index_count = indices.Size();
-        uint32_t index_data_size = index_count * GetIndexTypeSize(world);
-        if (world->m_PackedIndexBufferData.Capacity() < index_data_size)
-        {
-            uint32_t new_capacity = dmMath::Max(index_data_size, dmMath::Max(64U, world->m_PackedIndexBufferData.Capacity() * 2));
-            world->m_PackedIndexBufferData.SetCapacity(new_capacity);
-        }
-        world->m_PackedIndexBufferData.SetSize(index_data_size);
+        if (!world->m_Is16BitIndex)
+            return indices.Begin();
 
-        if (index_data_size == 0)
+        // The pass retains its absolute 32-bit indices for subsequent draws.
+        dmArray<uint16_t>& packed = world->m_Indices16;
+        packed.SetSize(0);
+        if (!EnsureArrayFitsNumberGeometric(packed, indices.Size()))
         {
-            return;
+            return 0;
         }
-
-        if (world->m_Is16BitIndex)
+        for (uint32_t i = 0; i < indices.Size(); ++i)
         {
-            uint16_t* packed_indices = (uint16_t*)world->m_PackedIndexBufferData.Begin();
-            for (uint32_t i = 0; i < index_count; ++i)
-            {
-                assert(indices[i] <= 0xFFFF);
-                packed_indices[i] = (uint16_t)indices[i];
-            }
+            assert(indices[i] <= 0xFFFF);
+            packed[i] = (uint16_t)indices[i];
         }
-        else
-        {
-            memcpy(world->m_PackedIndexBufferData.Begin(), indices.Begin(), index_data_size);
-        }
+        return packed.Begin();
     }
 
     // Render object submission and storage:
@@ -1403,7 +1427,11 @@ namespace dmSpine
     template <typename T>
     static T* AppendArray(dmArray<T>& dst, const T* src, uint32_t count)
     {
-        uint32_t start = EnsureArrayFitsNumberGeometric(dst, count);
+        const uint32_t start = dst.Size();
+        if (!EnsureArrayFitsNumberGeometric(dst, count))
+        {
+            return 0;
+        }
         if (count)
         {
             memcpy(dst.Begin() + start, src, sizeof(T) * count);
@@ -1414,18 +1442,18 @@ namespace dmSpine
     // Called once per frame, before any dispatch
     static void BeginFrame(SpineModelWorld* world)
     {
+        world->m_UpdatePending = 0;
         // Invalidates the geometry cache entries. 0 is reserved for "never".
         if (++world->m_FrameId == 0)
         {
             // After 2^32 frames, old entries would look valid again
             world->m_FrameId = 1;
-            world->m_GeometryCache.SetCapacity(0);
+            world->m_GeometryCache.SetSize(0);
         }
 
         world->m_PassIndex = 0;
         world->m_PassReferenced = 0;
         world->m_FrameDrawDescData.SetSize(0);
-        world->m_FrameMeshVertices.BeginFrame();
 
         // Release what the current render setup no longer needs: pass slots beyond the ones recently used,
         // and the cache itself once no component has been drawn by several dispatches for a while.
@@ -1434,7 +1462,9 @@ namespace dmSpine
             delete world->m_Passes.Back();
             world->m_Passes.Pop();
         }
-        if (!world->m_GeometryCache.Empty() && world->m_FrameId - world->m_LastRepeatFrameId > GEOMETRY_CACHE_IDLE_FRAMES)
+        // A rejected dispatch can leave an empty cache with all three
+        // allocations still reserved, even if no model ever repeats again.
+        if (world->m_GeometryCache.Capacity() && world->m_FrameId - world->m_LastRepeatFrameId > GEOMETRY_CACHE_IDLE_FRAMES)
         {
             world->m_GeometryCache.SetCapacity(0);
             world->m_PendingCacheHits.SetCapacity(0);
@@ -1450,6 +1480,8 @@ namespace dmSpine
     // Called on RENDER_LIST_OPERATION_BEGIN: selects the slot the dispatch generates into
     static void BeginPass(SpineModelWorld* world)
     {
+        world->m_BatchedModelCount = 0;
+        world->m_VertexGrowthBatches = 0;
         if (world->m_PassReferenced)
         {
             world->m_PassIndex++; // Cache entries point into the previous pass: keep it for the rest of the frame
@@ -1479,7 +1511,8 @@ namespace dmSpine
         }
     }
 
-    // Fills the index ranges reserved by cache hits. Returns the number of vertices the indices refer to.
+    // Fills the index ranges reserved by cache hits. UINT32_MAX indicates
+    // that the combined upload cannot be represented in bytes.
     static uint32_t ResolveCacheHits(SpineModelWorld* world)
     {
         dmArray<dmSpine::SpineVertex>& vertices = CurrentPass(world)->m_Vertices;
@@ -1493,11 +1526,11 @@ namespace dmSpine
         // Unless that would need 32-bit indices where uploading only this dispatch's vertices would not.
         bool resident = vertices.Empty();
         uint32_t resident_vertex_end = 0;
-        uint32_t hit_vertex_count = 0;
-        for (uint32_t i = 0; resident && i < hit_count; ++i)
+        uint64_t hit_vertex_count = 0;
+        for (uint32_t i = 0; i < hit_count; ++i)
         {
             const SpineGeometryCacheEntry& entry = world->m_GeometryCache[world->m_PendingCacheHits[i].m_ComponentIndex];
-            resident = entry.m_GpuUpload == world->m_UploadSerial;
+            resident = resident && entry.m_GpuUpload == world->m_UploadSerial;
             resident_vertex_end = dmMath::Max(resident_vertex_end, entry.m_GpuVertexStart + entry.m_VertexCount);
             hit_vertex_count += entry.m_VertexCount;
         }
@@ -1516,6 +1549,20 @@ namespace dmSpine
 
         // Otherwise this dispatch uploads exactly the vertices it draws: copy the cached ones next to the newly generated ones.
         // The CPU copy is temporary, but the entries remember where it will be on the GPU, so later dispatches can reuse it.
+        const uint64_t required = vertices.Size() + hit_vertex_count;
+        if (hit_vertex_count > vertices.Remaining())
+        {
+            const uint32_t capacity = GetVertexCapacity(vertices.Capacity(), required, 0);
+            if (!capacity)
+            {
+                return UINT32_MAX;
+            }
+            vertices.SetCapacity(capacity);
+            if (vertices.Capacity() < required)
+            {
+                return UINT32_MAX;
+            }
+        }
         uint32_t next_upload = world->m_UploadSerial + 1;
         for (uint32_t i = 0; i < hit_count; ++i)
         {
@@ -1524,7 +1571,12 @@ namespace dmSpine
             assert(entry.m_Pass < world->m_PassIndex);
 
             uint32_t vertex_base = vertices.Size();
-            AppendArray(vertices, world->m_Passes[entry.m_Pass]->m_Vertices.Begin() + entry.m_VertexStart, entry.m_VertexCount);
+            if (entry.m_VertexCount)
+            {
+                vertices.SetSize(vertex_base + entry.m_VertexCount);
+                memcpy(vertices.Begin() + vertex_base, world->m_Passes[entry.m_Pass]->m_Vertices.Begin() + entry.m_VertexStart,
+                       sizeof(SpineVertex) * entry.m_VertexCount);
+            }
             WriteRebasedIndices(world, entry, hit.m_OutIndexStart, vertex_base);
 
             entry.m_GpuUpload      = next_upload;
@@ -1533,7 +1585,89 @@ namespace dmSpine
         return vertices.Size();
     }
 
-    static void RenderBatch(SpineModelWorld* world, dmRender::HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
+    struct VertexBatch
+    {
+        SpineModelWorld*           m_World;
+        dmRender::RenderListEntry* m_Entries;
+        uint32_t*                  m_Begin;
+        uint32_t*                  m_Current;
+        uint32_t*                  m_End;
+        uint32_t                   m_BatchStart;
+        uint32_t                   m_VertexStart;
+        bool                       m_InheritBlend;
+        bool                       m_Scanned;
+    };
+
+    // A repeat may still have to generate geometry. The first draw of a
+    // newly visible model doesn't cache it until the second view needs it.
+    static inline bool CanReuseGeometry(bool repeat, const SpineGeometryCacheEntry* entry, uint32_t frame, bool inherit_blend)
+    {
+        return repeat && entry && entry->m_FrameId == frame && (!inherit_blend || entry->m_HasDrawDescs);
+    }
+
+    static uint64_t EstimateBatchVertices(void* user_data, uint32_t required)
+    {
+        VertexBatch& batch = *(VertexBatch*)user_data;
+        if (!batch.m_Scanned)
+        {
+            batch.m_Scanned = true;
+            // Count the current model from its start, even if some of its
+            // slots have been written. Reserve actual cache hits separately.
+            uint64_t total = batch.m_VertexStart;
+            const uint32_t frame = batch.m_World->m_FrameId;
+            for (uint32_t* i = batch.m_Current; i != batch.m_End; ++i)
+            {
+                uint32_t index = (uint32_t)batch.m_Entries[*i].m_UserData;
+                const SpineModelComponent* component = batch.m_World->m_Components.Get(index);
+                const SpineGeometryCacheEntry* entry = batch.m_World->m_GeometryCache.Empty() ? 0 : &batch.m_World->m_GeometryCache[index];
+                if (i == batch.m_Current || !CanReuseGeometry(component->m_Geometry.IsRepeat(frame), entry, frame, batch.m_InheritBlend))
+                {
+                    total += CountUnclippedVertices(component->m_SkeletonInstance);
+                }
+            }
+
+            // A second allocation can just be a small final batch. If more
+            // batches need space, grow geometrically. Use the average model
+            // size to limit spare capacity near the end of the dispatch.
+            SpineModelWorld* world = batch.m_World;
+            ++world->m_VertexGrowthBatches;
+            const uint32_t model_count = world->m_Components.Size();
+            if (world->m_VertexGrowthBatches > 2 && world->m_BatchedModelCount < model_count)
+            {
+                const uint64_t doubled = (uint64_t)CurrentPass(world)->m_Vertices.Capacity() * 2;
+                if (total < doubled)
+                {
+                    const uint64_t projected = dmMath::Max(total, (uint64_t)required) * model_count / world->m_BatchedModelCount;
+                    return dmMath::Min(projected, doubled);
+                }
+            }
+            if (total >= required)
+            {
+                return total;
+            }
+        }
+
+        // Masks make the output size unknown. Grow geometrically early on.
+        // Once at least half the batch is complete, estimate the rest from
+        // emitted vertices without scanning a second time.
+        const uint32_t done = (uint32_t)(batch.m_Current - batch.m_Begin);
+        const uint32_t left = (uint32_t)(batch.m_End - batch.m_Current);
+        if (done < left)
+        {
+            if (!batch.m_BatchStart)
+            {
+                return 0;
+            }
+            // Double only what this batch has already written. The incoming
+            // slot is included in required and can be larger than the batch so far.
+            const uint64_t used = CurrentPass(batch.m_World)->m_Vertices.Size();
+            return dmMath::Max((uint64_t)required, used + (used - batch.m_BatchStart));
+        }
+        const uint64_t written = batch.m_VertexStart - batch.m_BatchStart;
+        return dmMath::Max((uint64_t)required, batch.m_VertexStart + written * left / done);
+    }
+
+    static bool RenderBatch(SpineModelWorld* world, dmRender::HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
     {
         //DM_PROFILE(SpineModel, "RenderBatch");
 
@@ -1550,6 +1684,9 @@ namespace dmSpine
         uint32_t index_start                    = indices.Size();
         world->m_DrawDescBuffer.SetSize(0);
 
+        world->m_BatchedModelCount += (uint32_t)(end - begin);
+        VertexBatch batch = { world, buf, begin, begin, end, vertices.Size(), 0, use_inherit_blend, false };
+        VertexReservation reservation = { EstimateBatchVertices, &batch };
         for (uint32_t *i = begin; i != end; ++i)
         {
             component_index = (uint32_t)buf[*i].m_UserData;
@@ -1570,17 +1707,24 @@ namespace dmSpine
                 world->m_LastRepeatFrameId = world->m_FrameId;
             }
             SpineGeometryCacheEntry* entry = world->m_GeometryCache.Empty() ? 0 : &world->m_GeometryCache[component_index];
-            if (repeat && entry && entry->m_FrameId == world->m_FrameId && (!use_inherit_blend || entry->m_HasDrawDescs))
+            if (CanReuseGeometry(repeat, entry, world->m_FrameId, use_inherit_blend))
             {
                 // Vertices are pass independent: reserve the index range now, and fill it at RENDER_LIST_OPERATION_END
                 // once it is known whether this dispatch can reuse the vertices already on the GPU.
-                uint32_t out_index_start = EnsureArrayFitsNumberGeometric(indices, entry->m_IndexCount);
+                uint32_t out_index_start = indices.Size();
                 SpinePendingCacheHit hit = { component_index, out_index_start };
-                AppendArray(world->m_PendingCacheHits, &hit, 1);
+                if (!EnsureArrayFitsNumberGeometric(indices, entry->m_IndexCount) || !AppendArray(world->m_PendingCacheHits, &hit, 1))
+                {
+                    return false;
+                }
 
                 if (use_inherit_blend && entry->m_DrawDescCount)
                 {
                     SpineIndexedDrawDesc* descs = AppendArray(world->m_DrawDescBuffer, world->m_FrameDrawDescData.Begin() + entry->m_DrawDescStart, entry->m_DrawDescCount);
+                    if (!descs)
+                    {
+                        return false;
+                    }
                     for (uint32_t d = 0; d < entry->m_DrawDescCount; ++d)
                     {
                         descs[d].m_IndexStart += out_index_start;
@@ -1593,8 +1737,13 @@ namespace dmSpine
             uint32_t component_index_start = indices.Size();
             uint32_t desc_start            = world->m_DrawDescBuffer.Size();
             float* mesh_vertices = component->m_Geometry.Positions(world->m_FrameMeshVertices);
-            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, &world->m_GeometryContext, component->m_World, Vector4(1.0f),
-                                              use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount);
+            batch.m_Current = i;
+            batch.m_VertexStart = vertex_start;
+            if (!dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, &world->m_GeometryContext, component->m_World, Vector4(1.0f),
+                                                    use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount, &reservation))
+            {
+                return false;
+            }
 
             // Only components drawn by several dispatches (this frame or the last) are cached. Caching the others
             // would only keep their geometry alive for no reuse.
@@ -1621,6 +1770,10 @@ namespace dmSpine
                 // Keep a component-relative copy before merging adjacent commands across the batch.
                 uint32_t desc_count = world->m_DrawDescBuffer.Size() - desc_start;
                 SpineIndexedDrawDesc* descs = AppendArray(world->m_FrameDrawDescData, world->m_DrawDescBuffer.Begin() + desc_start, desc_count);
+                if (!descs)
+                {
+                    return false;
+                }
                 for (uint32_t d = 0; d < desc_count; ++d)
                 {
                     descs[d].m_IndexStart -= component_index_start;
@@ -1632,7 +1785,7 @@ namespace dmSpine
         uint32_t index_count = indices.Size() - index_start;
         if (index_count == 0)
         {
-            return;
+            return true;
         }
 
         dmGraphics::HTexture texture = GetSpineSceneData(first)->m_TextureSet->m_Texture->m_Texture; // spine - texture set resource - texture resource - texture
@@ -1655,6 +1808,31 @@ namespace dmSpine
             dmRender::RenderObject& ro = AcquireRenderObject(world);
             FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material, blend_mode, index_start, index_count);
         }
+        return true;
+    }
+
+    static void DiscardOversizedDispatch(SpineModelWorld* world)
+    {
+        dmLogOnceError("Skipping Spine dispatch because its buffers could not grow within the 32-bit size limit.");
+        // Earlier batches have already submitted pointers. A zero count makes
+        // the renderer skip them instead of drawing stale GPU buffers.
+        const uint32_t primary = dmMath::Min(world->m_RenderObjectsInUse, world->m_RenderObjects.Capacity());
+        for (uint32_t i = 0; i < primary; ++i)
+        {
+            world->m_RenderObjects[i].m_VertexCount = 0;
+        }
+        for (uint32_t i = 0; i < world->m_RenderObjectsInUse - primary; ++i)
+        {
+            world->m_RenderObjectOverflowBlocks[i >> RENDER_OBJECT_OVERFLOW_BLOCK_SHIFT][i & RENDER_OBJECT_OVERFLOW_BLOCK_MASK].m_VertexCount = 0;
+        }
+        // Entries for generated models predicted an upload that won't happen.
+        // Force the next dispatch to regenerate them, even in this frame.
+        world->m_GeometryCache.SetSize(0);
+        world->m_FrameDrawDescData.SetSize(0);
+        world->m_PendingCacheHits.SetSize(0);
+        world->m_PassReferenced = 0;
+        CurrentPass(world)->m_Vertices.SetSize(0);
+        CurrentPass(world)->m_Indices.SetSize(0);
     }
 
     static void RenderListDispatch(dmRender::RenderListDispatchParams const &params)
@@ -1667,18 +1845,26 @@ namespace dmSpine
             {
                 PrepareRenderObjectsForFrame(world);
                 BeginPass(world);
-                world->m_PackedIndexBufferData.SetSize(0);
+                world->m_BufferOverflow = 0;
                 world->m_PendingCacheHits.SetSize(0);
                 break;
             }
             case dmRender::RENDER_LIST_OPERATION_BATCH:
             {
-                RenderBatch(world, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
+                if (!world->m_BufferOverflow && !RenderBatch(world, params.m_Context, params.m_Buf, params.m_Begin, params.m_End))
+                {
+                    world->m_BufferOverflow = 1;
+                }
                 break;
             }
             case dmRender::RENDER_LIST_OPERATION_END:
             {
-                uint32_t referenced_vertex_count = ResolveCacheHits(world);
+                uint32_t referenced_vertex_count = world->m_BufferOverflow ? UINT32_MAX : ResolveCacheHits(world);
+                if (referenced_vertex_count == UINT32_MAX)
+                {
+                    DiscardOversizedDispatch(world);
+                    break;
+                }
                 const SpinePassGeometry* pass = CurrentPass(world);
                 uint32_t upload_vertex_count = pass->m_Vertices.Size(); // 0 when drawing from the resident vertex buffer
                 if (upload_vertex_count)
@@ -1692,14 +1878,19 @@ namespace dmSpine
                 uint32_t index_data_size = GetIndexTypeSize(world) * pass->m_Indices.Size();
                 if (referenced_vertex_count && index_data_size)
                 {
-                    PackIndexBufferData(world);
+                    const void* index_data = GetIndexBufferData(world);
+                    if (!index_data)
+                    {
+                        DiscardOversizedDispatch(world);
+                        break;
+                    }
                     if (vertex_data_size)
                     {
                         dmGraphics::SetVertexBufferData(world->m_VertexBuffer, vertex_data_size,
                                                         pass->m_Vertices.Begin(), dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
                     }
                     dmGraphics::SetIndexBufferData(world->m_IndexBuffer, index_data_size,
-                                                   world->m_PackedIndexBufferData.Begin(), dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+                                                   index_data, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
 
                     uint32_t index_type_size = GetIndexTypeSize(world);
                     dmGraphics::Type index_type = GetIndexType(world);
@@ -1736,6 +1927,19 @@ namespace dmSpine
         }
     }
 
+    static inline const SpineModelBounds& GetRenderBounds(SpineModelWorld* world, SpineModelComponent& component)
+    {
+        // A skipped render or a late skin/attachment change can leave bounds
+        // pending. Cache visible mesh positions for the draw of this pose.
+        if (!component.m_Geometry.m_BoundsValid)
+        {
+            GetModelBounds(component.m_SkeletonInstance, component.m_Bounds, world->m_GeometryContext.m_Positions,
+                           world->m_FrameMeshVertices, component.m_Geometry, GetPrevFrameId(world));
+            component.m_Geometry.m_BoundsValid = true;
+        }
+        return component.m_Bounds;
+    }
+
     dmGameObject::UpdateResult CompSpineModelRender(const dmGameObject::ComponentsRenderParams& params)
     {
         SpineModelWorld* world = (SpineModelWorld*)params.m_World;
@@ -1750,15 +1954,14 @@ namespace dmSpine
         for (uint32_t i = 0; i < count; ++i)
         {
             SpineModelComponent& component = *components[i];
-            bool enabled = component.m_DoRender && component.m_Enabled;
-            SpineModelBounds bounds;
-            if (enabled)
+            if (!component.m_DoRender || !component.m_Enabled)
             {
-                GetModelBounds(component.m_SkeletonInstance, bounds, world->m_GeometryContext.m_Positions,
-                               world->m_FrameMeshVertices, component.m_Geometry, GetPrevFrameId(world));
-                enabled = bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY;
+                dmRender::Enable(render_context, component.m_RenderItem, false);
+                continue;
             }
 
+            const SpineModelBounds& bounds = GetRenderBounds(world, component);
+            const bool enabled = bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY;
             dmRender::Enable(render_context, component.m_RenderItem, enabled);
             if (!enabled)
             {
@@ -2384,7 +2587,21 @@ namespace dmSpine
         return true;
     }
 
-    bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id,  Vectormath::Aos::Vector4* color)
+    // Only a drawable mesh can enter or leave the cached position stream
+    // when the slot's applied alpha crosses zero.
+    static bool SlotCanCacheMesh(spine::Slot& slot)
+    {
+        spine::Attachment* attachment = slot.getAppliedPose().getAttachment();
+        if (!attachment || !slot.getBone().isActive() || GetGeometryType(attachment->getRTTI()) != GEOMETRY_MESH)
+        {
+            return false;
+        }
+
+        spine::MeshAttachment* mesh = static_cast<spine::MeshAttachment*>(attachment);
+        return mesh->getWorldVerticesLength() && HasVisibleTriangles(mesh->getColor(), mesh->getTriangles());
+    }
+
+    bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id, Vectormath::Aos::Vector4* color)
     {
         SpineSceneData* scene_data = GetSpineSceneData(component);
 
@@ -2399,8 +2616,11 @@ namespace dmSpine
         if (*index >= slots.size())
             return false;
 
-        component->m_Geometry.Invalidate();
-        slots[*index]->getPose().getColor().set(color->getX(), color->getY(), color->getZ(), color->getW());
+        spine::Slot& slot = *slots[*index];
+        const bool visible = slot.getAppliedPose().getColor().a != 0;
+        slot.getPose().getColor().set(color->getX(), color->getY(), color->getZ(), color->getW());
+        const bool visibility_changed = visible != (slot.getAppliedPose().getColor().a != 0);
+        component->m_Geometry.InvalidateColor(visibility_changed && SlotCanCacheMesh(slot));
         KeepScriptValue(component, spine::Property_Rgb, *index, color->getX(), color->getY(), color->getZ());
         KeepScriptValue(component, spine::Property_Alpha, *index, color->getW());
 
@@ -2442,8 +2662,14 @@ namespace dmSpine
                 return false;
         }
 
+        spine::SlotPose& pose = slots[*index]->getPose();
+        if (pose.getAttachment() == attachment)
+        {
+            return true;
+        }
+
         component->m_Geometry.Invalidate();
-        slots[*index]->getPose().setAttachment(attachment);
+        pose.setAttachment(attachment);
         return true;
     }
 

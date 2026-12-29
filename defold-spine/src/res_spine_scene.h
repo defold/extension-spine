@@ -31,6 +31,7 @@ namespace dmGameSystem
 namespace dmSpine
 {
     class DefoldAtlasAttachmentLoader;
+    struct SkeletonStorage;
 
     // One immutable generation of a Spine scene. Runtime Skeleton and
     // AnimationState instances retain the generation they were created from,
@@ -62,6 +63,7 @@ namespace dmSpine
     {
         SpineSceneData*        m_SceneData;
         spine::Skeleton*       m_SkeletonInstance;
+        SkeletonStorage*       m_SkeletonStorage;
         spine::AnimationState* m_AnimationStateInstance;
         WornSkin               m_Skin;
         SpineSceneInstance*    m_DeferredRelease;

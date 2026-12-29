@@ -29,12 +29,19 @@ namespace spine
     class PointAttachment;
     class RegionAttachment;
     class Sequence;
+    class Skeleton;
     class SkeletonData;
     class Skin;
 }
 
 namespace dmSpine
 {
+    struct SkeletonStorage;
+
+    // The blocks belong to this skeleton, including when its release is deferred.
+    spine::Skeleton* NewModelSkeleton(spine::SkeletonData& data, SkeletonStorage*& storage);
+    void DeleteSkeleton(spine::Skeleton* skeleton, SkeletonStorage* storage);
+
     class DefoldAtlasAttachmentLoader : public spine::AttachmentLoader
     {
     public:

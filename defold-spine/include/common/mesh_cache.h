@@ -59,25 +59,41 @@ namespace dmSpine
         uint32_t             m_LowUsageFrames;
     };
 
-    // The positions from culling and the geometry from an earlier render.draw
-    // must both stop being reusable if the component changes between passes.
+    // Bounds include transparent attachments. Mesh positions only include
+    // drawable meshes. The packed vertices also depend on slot colors.
     struct ModelGeometry
     {
         size_t   m_MeshFloatStart;
         size_t   m_MeshFloatCount;
         uint32_t m_DrawnFrameId;
         bool     m_Invalidated;
+        bool     m_BoundsValid;
 
         void Invalidate()
         {
             m_MeshFloatCount = 0;
+            m_BoundsValid = false;
             // Keep the visibility hint for the next bounds calculation.
             m_Invalidated = true;
         }
 
+        void InvalidateColor(bool visibility_changed)
+        {
+            if (visibility_changed)
+            {
+                m_MeshFloatCount = 0;
+            }
+            m_Invalidated = true;
+        }
+
+        bool IsRepeat(uint32_t frame) const
+        {
+            return !m_Invalidated && m_DrawnFrameId == frame;
+        }
+
         bool BeginDraw(uint32_t frame)
         {
-            bool repeat = !m_Invalidated && m_DrawnFrameId == frame;
+            bool repeat = IsRepeat(frame);
             m_DrawnFrameId = frame;
             m_Invalidated = false;
             return repeat;

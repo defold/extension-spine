@@ -255,6 +255,7 @@ namespace dmSpine
     SpineSceneInstance::SpineSceneInstance()
     : m_SceneData(0)
     , m_SkeletonInstance(0)
+    , m_SkeletonStorage(0)
     , m_AnimationStateInstance(0)
     , m_Skin()
     , m_DeferredRelease(0)
@@ -273,7 +274,7 @@ namespace dmSpine
         else
         {
             delete m_AnimationStateInstance;
-            delete m_SkeletonInstance;
+            DeleteSkeleton(m_SkeletonInstance, m_SkeletonStorage);
             ReleaseSkin(this);
             ReleaseSceneData(m_SceneData);
         }

@@ -33,6 +33,7 @@ namespace dmSpine
     void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch, FrameMeshCache* mesh_vertices);
     void GetModelBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch,
                         FrameMeshCache& cache, ModelGeometry& geometry, uint32_t previous_frame);
+    uint32_t CountUnclippedVertices(spine::Skeleton* skeleton);
 
     enum GeometryType
     {
@@ -73,19 +74,24 @@ namespace dmSpine
         float*         m_Positions;
         float*         m_UVs;
         uint16_t*      m_Indices;
-        uint32_t       m_VertexCount;
-        uint32_t       m_IndexCount;
+        size_t         m_VertexCount;
+        size_t         m_IndexCount;
     };
+
+    static inline bool HasVisibleTriangles(const spine::Color& color, const spine::Array<unsigned short>& triangles)
+    {
+        return color.a != 0 && triangles.size() != 0;
+    }
 
     static inline bool IsMeshDrawable(spine::SlotPose& pose, const spine::Color& color, const spine::Array<unsigned short>& triangles)
     {
-        return pose.getColor().a != 0 && color.a != 0 && triangles.size() != 0;
+        return pose.getColor().a != 0 && HasVisibleTriangles(color, triangles);
     }
 
     // Read the public attachment data directly into Defold buffers. The scratch
     // positions, sequence UVs and clipped arrays are borrowed for one slot only.
     template <typename Writer>
-    static void GenerateGeometry(Writer& writer, spine::Skeleton& skeleton, GeometryContext& context,
+    static bool GenerateGeometry(Writer& writer, spine::Skeleton& skeleton, GeometryContext& context,
                                  float* mesh_vertices, size_t mesh_float_count)
     {
         static uint16_t quad_indices[] = { 0, 1, 2, 2, 3, 0 };
@@ -162,8 +168,8 @@ namespace dmSpine
                 spine::Sequence& sequence = mesh->getSequence();
                 geometry.m_UVs = sequence.getUVs(sequence.resolveIndex(pose)).buffer();
                 geometry.m_Indices = triangles.buffer();
-                geometry.m_VertexCount = (uint32_t)(length / 2);
-                geometry.m_IndexCount = (uint32_t)triangles.size();
+                geometry.m_VertexCount = length / 2;
+                geometry.m_IndexCount = triangles.size();
             }
             else
             {
@@ -186,19 +192,22 @@ namespace dmSpine
                 geometry.m_Positions = clipper.getClippedVertices().buffer();
                 geometry.m_UVs = clipper.getClippedUVs().buffer();
                 geometry.m_Indices = clipper.getClippedTriangles().buffer();
-                geometry.m_VertexCount = (uint32_t)(clipper.getClippedVertices().size() / 2);
-                geometry.m_IndexCount = (uint32_t)clipper.getClippedTriangles().size();
+                geometry.m_VertexCount = clipper.getClippedVertices().size() / 2;
+                geometry.m_IndexCount = clipper.getClippedTriangles().size();
             }
 
-            if (geometry.m_VertexCount && geometry.m_IndexCount)
+            if (geometry.m_VertexCount && geometry.m_IndexCount &&
+                !writer.Write(geometry, slot, skeleton_color, *color))
             {
-                writer.Write(geometry, slot, skeleton_color, *color);
+                clipper.clipEnd();
+                return false;
             }
 
             clipper.clipEnd(slot);
         }
 
         clipper.clipEnd();
+        return true;
     }
 
 }

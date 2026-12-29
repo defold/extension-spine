@@ -79,6 +79,8 @@ The extension vendors the official Spine C++ runtime (`spine-cpp`) in two direct
 
 The runtime is compiled together with the native extension and editor plugins. The included runtime's major and minor version are recorded in `defold-spine/include/spine/Version.h`.
 
+The game object allocator in [spine_loader.cpp](defold-spine/commonsrc/spine_loader.cpp) groups each skeleton's bones and slots into separate blocks. It relies on the allocation tags from `Skeleton.cpp` and the order in which the runtime creates these objects. When updating Spine, check those sites and run `tests/native/run.sh --with-defold` to verify ownership, fallback allocation and deferred destruction.
+
 To update the runtime:
 
 1. Review the upstream Spine runtime changelog for breaking changes.

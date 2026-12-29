@@ -68,24 +68,46 @@ struct SpineIndexedDrawDesc
     uint32_t m_BlendMode; // spine::BlendMode
 };
 
-// Grows the array by num_to_add elements, doubling the capacity when it runs out. Returns the previous size.
+// Borrowed for one batch. Only a slot that needs more room asks the
+// renderer for a size estimate. Returning zero selects geometric growth.
+struct VertexReservation
+{
+    uint64_t (*m_Estimate)(void* user_data, uint32_t required);
+    void* m_UserData;
+};
+
+// Zero means the requested data exceeds the 32-bit byte limit.
+uint32_t GetVertexCapacity(uint32_t capacity, uint64_t required, VertexReservation* reservation);
+
+// Both dmArray and graphics uploads use 32-bit byte sizes. Clamp spare
+// capacity, but never allocate less than the number of elements to write.
 template <typename T>
-inline uint32_t EnsureArrayFitsNumberGeometric(dmArray<T>& array, uint32_t num_to_add)
+inline bool EnsureArrayFitsNumberGeometric(dmArray<T>& array, size_t num_to_add)
 {
     if (array.Remaining() < num_to_add)
     {
-        uint32_t required_capacity = array.Size() + num_to_add;
-        uint32_t grown_capacity = array.Capacity() ? array.Capacity() * 2 : 16;
-        array.SetCapacity(dmMath::Max(required_capacity, grown_capacity));
+        const uint64_t limit = UINT32_MAX / sizeof(T);
+        if (num_to_add > limit - array.Size())
+        {
+            return false;
+        }
+        const uint64_t required = (uint64_t)array.Size() + num_to_add;
+        const uint64_t grown = array.Capacity() ? (uint64_t)array.Capacity() * 2 : 16;
+        array.SetCapacity((uint32_t)dmMath::Min(dmMath::Max(required, grown), limit));
+        if (array.Capacity() < required)
+        {
+            return false;
+        }
     }
-    uint32_t prev_size = array.Size();
-    array.SetSize(prev_size + num_to_add);
-    return prev_size;
+    array.SetSize(array.Size() + (uint32_t)num_to_add);
+    return true;
 }
 
 void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
 void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
-void GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs, float* mesh_vertices, size_t mesh_float_count);
+bool GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, GeometryContext* context,
+                               const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs,
+                               float* mesh_vertices, size_t mesh_float_count, VertexReservation* reservation);
 void MergeIndexedDrawDescs(dmArray<SpineIndexedDrawDesc>& descs);
 
 } // dmSpine

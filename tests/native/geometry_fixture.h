@@ -54,3 +54,43 @@ struct GeometryFixture
     }
 
 };
+
+// A mask cuts the triangle at x = 0. Its end slot leaves the quad intact.
+struct ClippedGeometryFixture : GeometryFixture
+{
+    spine::SlotData*         m_Outside;
+    spine::RegionAttachment* m_Quad;
+
+    ClippedGeometryFixture()
+    {
+        using namespace spine;
+        m_Data.getBones().add(new BoneData(1, "mask", m_Data.getBones()[0]));
+        SlotData* mask = AddSlot("mask", 1);
+        ClippingAttachment* clip = new ClippingAttachment("mask");
+        clip->setWorldVerticesLength(8);
+        const float mask_vertices[] = { 0, -1, 0, 5, 5, 5, 5, -1 };
+        for (float v : mask_vertices)
+        {
+            clip->getVertices().add(v);
+        }
+
+        m_Data.getDefaultSkin()->setAttachment(mask->getIndex(), "mask", clip);
+
+        MeshAttachment* mesh = AddMesh("triangle", -4);
+        clip->setEndSlot(m_Data.getSlots()[1]);
+        mesh->getVertices()[2] = mesh->getVertices()[4] = 4;
+        mesh->getRegionUVs()[2] = mesh->getRegionUVs()[4] = mesh->getRegionUVs()[5] = 1;
+        mesh->updateSequence();
+        mesh->getColor().set(1, 1, 0.5f, 0.5f);
+
+        m_Outside = AddSlot("outside", 0);
+        Sequence* sequence = new Sequence(1, false);
+        sequence->getRegions()[0] = &m_Region;
+        m_Quad = new RegionAttachment("outside", sequence);
+        m_Quad->setX(-8);
+        m_Quad->setWidth(2);
+        m_Quad->setHeight(2);
+        m_Quad->updateSequence();
+        m_Data.getDefaultSkin()->setAttachment(m_Outside->getIndex(), "outside", m_Quad);
+    }
+};

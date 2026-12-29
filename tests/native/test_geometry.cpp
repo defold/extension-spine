@@ -22,11 +22,12 @@ struct Capture
     float        m_X[3];
     uint32_t     m_Count;
 
-    void Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
+    bool Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
     {
         assert(m_Count < 3 && geometry.m_VertexCount == 3 && geometry.m_IndexCount == 3);
         m_Source[m_Count] = geometry.m_Positions;
         m_X[m_Count++] = geometry.m_Positions[geometry.m_Indices[0] * 2];
+        return true;
     }
 };
 
@@ -50,7 +51,7 @@ static void TestReplacement()
     ModelGeometry model = {};
     SpineModelBounds bounds;
     GetModelBounds(&first, bounds, f.m_Context.m_Positions, f.m_Cache, model, UINT32_MAX);
-    assert(!model.m_MeshFloatCount);
+    assert(!model.m_MeshFloatCount && CountUnclippedVertices(&first) == 3);
     assert(!model.BeginDraw(1));
     assert(Draw(f, first, model).m_X[0] == 8);
 
@@ -58,6 +59,7 @@ static void TestReplacement()
     GetModelBounds(&first, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
     assert(model.m_MeshFloatCount == 6);
     model.Invalidate();
+    assert(!model.m_MeshFloatCount);
     assert(!model.BeginDraw(2));
     assert(Draw(f, second, model).m_X[0] == 33);
     assert(model.BeginDraw(2));
@@ -84,6 +86,7 @@ static void TestTransparentMeshes()
     GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
     assert(bounds.minX == -20 && bounds.maxX == 42 && bounds.maxY == 4);
     assert(f.m_Cache.Size() == 12 && model.m_MeshFloatCount == 12);
+    assert(CountUnclippedVertices(&skeleton) == 6);
 
     // Simulate later components growing the world buffer before dispatch.
     f.m_Cache.Append(1024);
@@ -96,6 +99,7 @@ static void TestTransparentMeshes()
 
     skeleton.getSlots()[0]->getAppliedPose().getColor().a = 1;
     model.Invalidate();
+    assert(CountUnclippedVertices(&skeleton) == 9);
     Capture draw = Draw(f, skeleton, model);
     assert(draw.m_Count == 3 && draw.m_X[0] == -20 && draw.m_X[1] == 8 && draw.m_X[2] == 12);
 }
@@ -114,6 +118,7 @@ static void TestCacheLifetime()
     mesh->getColor().a = 0;
     GetModelBounds(&skeleton, bounds, f.m_Context.m_Positions, f.m_Cache, model, 1);
     assert(bounds.maxX == 5 && !f.m_Cache.Capacity() && Draw(f, skeleton, model).m_Count == 0);
+    assert(CountUnclippedVertices(&skeleton) == 0);
     mesh->getColor().a = 1;
     f.m_Cache.Append(4096);
     size_t peak = f.m_Cache.Capacity();
@@ -137,11 +142,34 @@ static void TestCacheLifetime()
     assert(Draw(f, skeleton, model).m_X[0] == 5);
 }
 
+// Aborting on a clipped slot must leave the shared clipper ready for the
+// next model and stop before writing the quad that follows the mask.
+static void TestRejectedGeometry()
+{
+    struct Reject
+    {
+        uint32_t m_Calls;
+
+        bool Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
+        {
+            assert(geometry.m_VertexCount == 4);
+            ++m_Calls;
+            return false;
+        }
+    } reject = {};
+    ClippedGeometryFixture f;
+    Skeleton skeleton(f.m_Data);
+    skeleton.updateWorldTransform(Physics_None);
+    assert(!GenerateGeometry(reject, skeleton, f.m_Context, 0, 0));
+    assert(reject.m_Calls == 1 && !f.m_Context.m_Clipper.isClipping());
+}
+
 int main()
 {
     Bone::setYDown(false);
     TestReplacement();
     TestTransparentMeshes();
     TestCacheLifetime();
+    TestRejectedGeometry();
     return 0;
 }

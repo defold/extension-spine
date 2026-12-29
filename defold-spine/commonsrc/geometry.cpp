@@ -35,8 +35,48 @@ namespace dmSpine
                         FrameMeshCache& cache, ModelGeometry& geometry, uint32_t previous_frame)
     {
         geometry.m_MeshFloatStart = cache.Size();
-        GetSkeletonBounds(skeleton, bounds, scratch, geometry.m_DrawnFrameId == previous_frame ? &cache : 0);
+        GetSkeletonBounds(skeleton, bounds, scratch, previous_frame && geometry.m_DrawnFrameId == previous_frame ? &cache : 0);
         geometry.m_MeshFloatCount = cache.Size() - geometry.m_MeshFloatStart;
+    }
+
+    // Called only when a visible batch outgrows its buffer. Count the same
+    // attachments as GenerateGeometry without computing positions a second time.
+    uint32_t CountUnclippedVertices(spine::Skeleton* skeleton)
+    {
+        if (!skeleton)
+            return 0;
+
+        uint64_t count = 0;
+        spine::Array<spine::Slot*>& slots = skeleton->getDrawOrder().getAppliedPose();
+        for (size_t i = 0; i < slots.size(); ++i)
+        {
+            spine::Slot& slot = *slots[i];
+            spine::SlotPose& pose = slot.getAppliedPose();
+            spine::Attachment* attachment = pose.getAttachment();
+            if (!attachment || !slot.getBone().isActive())
+                continue;
+
+            const spine::RTTI& type = attachment->getRTTI();
+            const GeometryType kind = GetGeometryType(type);
+            if (kind == GEOMETRY_REGION)
+            {
+                spine::RegionAttachment* region = static_cast<spine::RegionAttachment*>(attachment);
+                if (pose.getColor().a != 0 && region->getColor().a != 0)
+                    count += 4;
+            }
+            else if (kind == GEOMETRY_MESH)
+            {
+                spine::MeshAttachment* mesh = static_cast<spine::MeshAttachment*>(attachment);
+                if (IsMeshDrawable(pose, mesh->getColor(), mesh->getTriangles()))
+                    count += mesh->getWorldVerticesLength() / 2;
+            }
+            else if (type.isExactly(spine::ClippingAttachment::rtti))
+            {
+                // A transparent mask can still change the output size.
+                return 0;
+            }
+        }
+        return count > UINT32_MAX ? 0 : (uint32_t)count;
     }
 
     void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch, FrameMeshCache* mesh_vertices)
