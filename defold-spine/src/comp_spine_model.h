@@ -79,6 +79,7 @@ namespace dmSpine
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
         dmArray<dmScript::LuaCallbackInfo*>      m_DeferredCallbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
+        dmRender::HRenderItem                   m_RenderItem;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
         dmSpine::WornSkin                       m_Skin;
