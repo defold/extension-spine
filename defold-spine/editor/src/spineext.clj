@@ -232,12 +232,12 @@
   (vec4 color)
   (vec1 page_index))
 
-; Must match dmSpine::SpineVertex.
-(vtx2/defvertex native-vtx-pos-tex-col-index
+; Must match dmSpine::SpineVertex. The vertices are only written by the native plugin.
+(vtx2/defvertex ^:no-put native-vtx-pos-tex-col-index
   (vec3 position)
-  (vec2 texcoord0)
-  (vec4 color)
-  (vec3 darkcolor)
+  (vec2.ushort texcoord0 true)
+  (vec4.ubyte color true)
+  (vec4.ubyte darkcolor true)
   (vec1 page_index))
 
 (defn generate-vertex-buffer [verts]
@@ -261,8 +261,8 @@
 (set! *warn-on-reflection* false)
 
 (defn transform-vertices-as-vec [vertices]
-  ; vertices is a SpineVertex array
-  (map (fn [vert] [(.x vert) (.y vert) (.z vert) (.u vert) (.v vert) (.r vert) (.g vert) (.b vert) (.a vert) (.page_index vert)]) vertices))
+  ; vertices is a SpineVertex array. Each one is unpacked into [x y z u v r g b a page_index].
+  (map (fn [vert] (vec (.toGuiVertex vert))) vertices))
 
 (set! *warn-on-reflection* true)
 

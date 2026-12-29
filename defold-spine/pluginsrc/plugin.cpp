@@ -705,70 +705,21 @@ static void CreateAABB(SpineFile* file)
     file->m_VertexBuffer.SetSize(6);
     file->m_VertexBufferVersion++;
 
-    float width = 200;
-    float height = 200;
+    const float size = 200;
+    const float positions[6][2] = {
+        {-size, -size}, {size, -size}, {size, size},
+        {size, size}, {-size, size}, {-size, -size}
+    };
 
-    float minx = -width;
-    float miny = -height;
-    float maxx = width;
-    float maxy = height;
-
-    dmSpine::SpineVertex* v = file->m_VertexBuffer.Begin();
-
-    v->x = minx;
-    v->y = miny;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
-
-    v->x = maxx;
-    v->y = miny;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
-
-    v->x = maxx;
-    v->y = maxy;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
-
-
-    v->x = maxx;
-    v->y = maxy;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
-
-    v->x = minx;
-    v->y = maxy;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
-
-    v->x = minx;
-    v->y = miny;
-    v->z = 0;
-    v->u = v->v = 0;
-    v->r = v->g = v->b = v->a = 1;
-    v->dark_r = v->dark_g = v->dark_b = 0;
-    v->page_index = 0;
-    ++v;
+    dmSpine::SpineVertex vertex = {};
+    vertex.color     = dmSpine::PackColor(1, 1, 1, 1);
+    vertex.darkcolor = dmSpine::PackColor(0, 0, 0, 1);
+    for (uint32_t i = 0; i < 6; ++i)
+    {
+        vertex.x = positions[i][0];
+        vertex.y = positions[i][1];
+        file->m_VertexBuffer[i] = vertex;
+    }
 }
 
 // *******************************************************************************************************

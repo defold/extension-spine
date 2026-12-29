@@ -169,9 +169,31 @@ public class Spine {
 
     // Matching the struct in vertices.h
     static public class SpineVertex extends Structure {
-        public float x, y, z, u, v, r, g, b, a, dark_r, dark_g, dark_b, page_index;
+        public float x, y, z;
+        public short u, v;                                 // normalized uint16_t
+        public byte r, g, b, a;                            // normalized uint8_t
+        public byte dark_r, dark_g, dark_b, dark_a;        // normalized uint8_t
+        public float page_index;
         protected List getFieldOrder() {
-            return Arrays.asList(new String[] {"x", "y", "z", "u", "v", "r", "g", "b", "a", "dark_r", "dark_g", "dark_b", "page_index"});
+            return Arrays.asList(new String[] {"x", "y", "z", "u", "v", "r", "g", "b", "a", "dark_r", "dark_g", "dark_b", "dark_a", "page_index"});
+        }
+
+        // Unpacks to {x, y, z, u, v, r, g, b, a, page_index}, the engine-owned GUI vertex layout
+        public float[] toGuiVertex() {
+            return new float[] {
+                x, y, z,
+                unorm16ToFloat(u), unorm16ToFloat(v),
+                unorm8ToFloat(r), unorm8ToFloat(g), unorm8ToFloat(b), unorm8ToFloat(a),
+                page_index
+            };
+        }
+
+        private static float unorm8ToFloat(byte value) {
+            return Byte.toUnsignedInt(value) / 255.0f;
+        }
+
+        private static float unorm16ToFloat(short value) {
+            return Short.toUnsignedInt(value) / 65535.0f;
         }
     }
 

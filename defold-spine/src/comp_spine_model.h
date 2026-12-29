@@ -81,6 +81,7 @@ namespace dmSpine
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
         TrackCallbacks                          m_Callbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
+        dmRender::HRenderItem                   m_RenderItem;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
         /// Node instances corresponding to the bones

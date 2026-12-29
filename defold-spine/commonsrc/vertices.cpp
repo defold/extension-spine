@@ -1,32 +1,56 @@
 #include <common/vertices.h>
 namespace dmSpine
 {
-static const float COLOR_BYTE_TO_FLOAT = 1.0f / 255.0f;
-
-// Match the color quantization of Spine's render commands before applying Defold tint.
-static inline float ColorChannel(float value)
+static inline dmVMath::Vector4 ToVector4(const spine::Color& color)
 {
-    return (uint8_t)(value * 255.0f) * COLOR_BYTE_TO_FLOAT;
+    return dmVMath::Vector4(color.r, color.g, color.b, color.a);
 }
 
-static inline void SetDarkColor(SpineVertex& vertex, spine::SlotPose& pose)
+static inline void SetColors(SpineVertex& vertex, const dmVMath::Vector4& color, const spine::Color* dark_color)
 {
-    if (pose.hasDarkColor())
-    {
-        const spine::Color& color = pose.getDarkColor();
-        vertex.dark_r = ColorChannel(color.r);
-        vertex.dark_g = ColorChannel(color.g);
-        vertex.dark_b = ColorChannel(color.b);
-    }
+    const PackedColor black = {0, 0, 0, 255};
+    vertex.color     = PackColor(color.getX(), color.getY(), color.getZ(), color.getW());
+    vertex.darkcolor = dark_color ? PackColor(dark_color->r, dark_color->g, dark_color->b, 1.0f) : black;
 }
 
-static inline void SetDarkColor(GuiSpineVertex&, spine::SlotPose&) {}
+// The engine-owned GUI vertex format has float colors and no dark color
+static inline void SetColors(GuiSpineVertex& vertex, const dmVMath::Vector4& color, const spine::Color*)
+{
+    vertex.r = color.getX();
+    vertex.g = color.getY();
+    vertex.b = color.getZ();
+    vertex.a = color.getW();
+}
+
+static inline void SetUV(SpineVertex& vertex, const float* uv)
+{
+    vertex.u = PackUnorm16(uv[0]);
+    vertex.v = PackUnorm16(uv[1]);
+}
+
+static inline void SetUV(GuiSpineVertex& vertex, const float* uv)
+{
+    vertex.u = uv[0];
+    vertex.v = uv[1];
+}
+
+template <typename VertexType>
+static inline void WriteVertex(VertexType& out, const VertexType& slot_vertex, const dmVMath::Matrix4& world, const float* position, const float* uv)
+{
+    // Spine positions are 2D, so the z column of the matrix isn't needed
+    const dmVMath::Vector4 p = world.getCol0() * position[0] + world.getCol1() * position[1] + world.getCol3();
+    out = slot_vertex;
+    out.x = p.getX();
+    out.y = p.getY();
+    out.z = p.getZ();
+    SetUV(out, uv);
+}
 
 template <typename Vertex, bool Indexed>
 struct GeometryWriter
 {
     dmArray<Vertex>&                m_Vertices;
-    const dmVMath::Matrix4&         m_World;
+    dmVMath::Matrix4                m_World; // Local copy so writing byte colors cannot alias the transform.
     const dmVMath::Vector4&         m_Tint;
     dmArray<uint32_t>*              m_Indices;
     dmArray<SpineIndexedDrawDesc>*  m_DrawDescs;
@@ -62,22 +86,14 @@ void GeometryWriter<Vertex, Indexed>::Write(const SlotGeometry& geometry, spine:
     Vertex vertex = {};
     spine::SlotPose& pose = slot.getAppliedPose();
     const spine::Color& color = pose.getColor();
-    vertex.r = ColorChannel(skeleton_color.r * color.r * attachment_color.r) * m_Tint.getX();
-    vertex.g = ColorChannel(skeleton_color.g * color.g * attachment_color.g) * m_Tint.getY();
-    vertex.b = ColorChannel(skeleton_color.b * color.b * attachment_color.b) * m_Tint.getZ();
-    vertex.a = ColorChannel(skeleton_color.a * color.a * attachment_color.a) * m_Tint.getW();
-    SetDarkColor(vertex, pose);
+    const dmVMath::Vector4 skeleton_tint = dmVMath::MulPerElem(ToVector4(skeleton_color), m_Tint);
+    SetColors(vertex, dmVMath::MulPerElem(dmVMath::MulPerElem(skeleton_tint, ToVector4(color)), ToVector4(attachment_color)),
+              pose.hasDarkColor() ? &pose.getDarkColor() : 0);
 
     for (uint32_t i = 0; i < count; ++i)
     {
         const uint32_t offset = (Indexed ? i : geometry.m_Indices[i]) * 2;
-        const dmVMath::Vector4 position = m_World * dmVMath::Point3(geometry.m_Positions[offset], geometry.m_Positions[offset + 1], 0.0f);
-        vertex.x = position.getX();
-        vertex.y = position.getY();
-        vertex.z = position.getZ();
-        vertex.u = geometry.m_UVs[offset];
-        vertex.v = geometry.m_UVs[offset + 1];
-        dst[i] = vertex;
+        WriteVertex(dst[i], vertex, m_World, geometry.m_Positions + offset, geometry.m_UVs + offset);
     }
 
     if (Indexed)

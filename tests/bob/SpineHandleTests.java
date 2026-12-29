@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -41,7 +42,7 @@ public final class SpineHandleTests {
             BobAssertions.equal(1, draws.length);
             BobAssertions.equal(0, draws[0].m_IndexStart);
             BobAssertions.equal(indices.length, draws[0].m_IndexCount);
-            BobAssertions.equal(tint[0], Spine.SPINE_GetVertexBuffer(handle)[0].r);
+            BobAssertions.equal(Math.round(tint[0] * 255), Byte.toUnsignedInt(Spine.SPINE_GetVertexBuffer(handle)[0].r));
 
             // The native buffer is reused by the next update. Save the original four vertices.
             ByteBuffer vertices = Spine.SPINE_GetVertexBufferByteBuffer(handle);
@@ -158,6 +159,32 @@ public final class SpineHandleTests {
         }
     }
 
+    // The JNA struct must match the packed native vertex, and unpack to the float layout of the editor's GUI preview.
+    private static void checkVertexLayout(byte[] data, byte[] atlas) throws Exception {
+        BobAssertions.equal(Spine.SPINE_GetVertexSize(), new Spine.SpineVertex().size());
+
+        String skeleton = new ObjectMapper().readTree(data).get("skeleton").toString();
+        byte[] quad = ("{\"skeleton\":" + skeleton + ",\"bones\":[{\"name\":\"root\"}],"
+                + "\"slots\":[{\"name\":\"slot\",\"bone\":\"root\",\"attachment\":\"bone\"}],"
+                + "\"skins\":[{\"name\":\"default\",\"attachments\":{\"slot\":{\"bone\":{\"width\":32,\"height\":32}}}}],"
+                + "\"animations\":{\"idle\":{}}}").getBytes(StandardCharsets.UTF_8);
+        float[] identity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        float[] tint = {1.0f, 0.5f, 0.0f, 2.0f}; // Alpha is clamped
+        try (Spine.SpinePointer handle = Spine.SPINE_LoadFileFromBuffer(quad, "vertices.spinejson", atlas, "vertices.texturesetc")) {
+            Spine.SPINE_UpdateVertices(handle, 0.0f, identity, tint, 0);
+            Spine.SpineVertex[] vertices = Spine.SPINE_GetVertexBuffer(handle);
+            BobAssertions.equal(6, vertices.length);
+            for (Spine.SpineVertex vertex : vertices) {
+                float[] gui = vertex.toGuiVertex();
+                BobAssertions.equal(16, Math.round(Math.abs(gui[0])));
+                BobAssertions.equal(16, Math.round(Math.abs(gui[1])));
+                BobAssertions.equal(true, gui[3] >= 0.0f && gui[3] <= 1.0f && gui[4] >= 0.0f && gui[4] <= 1.0f);
+                float[] expected = {gui[0], gui[1], 0, gui[3], gui[4], 1, 128 / 255.0f, 0, 1, 0};
+                BobAssertions.equal(Arrays.toString(expected), Arrays.toString(gui));
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = Path.of(args[0]);
         try (var paths = Files.list(root.resolve("build/plugins/defold-spine/plugins/lib"))) {
@@ -170,6 +197,7 @@ public final class SpineHandleTests {
         checkClose(data);
         checkExceptionalClose(data);
         checkConcurrentErrors(data, atlas);
+        checkVertexLayout(data, atlas);
         System.out.println("Preview geometry, native handle ownership and concurrent diagnostics verified");
     }
 }

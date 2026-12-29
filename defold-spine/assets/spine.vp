@@ -4,7 +4,7 @@
 in highp vec4 position;
 in mediump vec2 texcoord0;
 in lowp vec4 color;
-in lowp vec3 darkcolor;
+in lowp vec4 darkcolor; // Alpha is unused
 
 out mediump vec2 var_texcoord0;
 out lowp vec4 var_color;
@@ -20,5 +20,5 @@ void main()
     gl_Position = world_view_proj * vec4(position.xyz, 1.0);
     var_texcoord0 = texcoord0;
     var_color = vec4(color.rgb * color.a, color.a);
-    var_darkcolor = darkcolor * color.a;
+    var_darkcolor = darkcolor.rgb * color.a;
 }

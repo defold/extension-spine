@@ -98,22 +98,25 @@ static void TestVertexWriters()
         const SpineVertex& v = expanded[i];
         assert(memcmp(&indexed[index], &v, sizeof(v)) == 0);
         const GuiSpineVertex& g = gui[i];
-        assert(g.x == v.x && g.y == v.y && g.z == v.z && g.u == v.u && g.v == v.v);
-        assert(g.r == v.r && g.g == v.g && g.b == v.b && g.a == v.a && g.page_index == v.page_index);
+        assert(g.x == v.x && g.y == v.y && g.z == v.z && g.page_index == v.page_index);
+        assert(Near(g.u, v.u / 65535.f) && Near(g.v, v.v / 65535.f));
+        assert(v.color.r == roundf(g.r * 255) && v.color.g == roundf(g.g * 255));
+        assert(v.color.b == roundf(g.b * 255) && v.color.a == roundf(g.a * 255));
+        assert(v.darkcolor.a == 255);
         assert(v.z == 5 && v.page_index == 0);
         if (i < 6)
         {
             // Cutting the triangle creates new vertices at u = 0.5.
             assert(Near(v.x, 10) || Near(v.x, 14));
-            assert(Near(v.u, (v.x - 6) / 8) && Near(v.v, (v.y + 3) / 4));
-            assert(Near(v.r, 127.f / 255 * 0.25f) && Near(v.g, 63.f / 255 * 0.5f));
-            assert(Near(v.b, 127.f / 255 * 0.75f) && Near(v.a, 63.f / 255 * 0.875f));
-            assert(Near(v.dark_r, 63.f / 255) && Near(v.dark_g, 127.f / 255) && Near(v.dark_b, 191.f / 255));
+            assert(Near(g.u, (v.x - 6) / 8) && Near(g.v, (v.y + 3) / 4));
+            assert(g.r == 0.5f * 0.25f && g.g == 0.25f * 0.5f);
+            assert(g.b == 0.5f * 0.75f && g.a == 0.25f * 0.875f);
+            assert(v.darkcolor.r == 64 && v.darkcolor.g == 128 && v.darkcolor.b == 191);
         }
         else
         {
             assert(Near(v.x, 1) || Near(v.x, 3));
-            assert(v.dark_r == 0 && v.dark_g == 0 && v.dark_b == 0);
+            assert(v.darkcolor.r == 0 && v.darkcolor.g == 0 && v.darkcolor.b == 0);
         }
     }
 
