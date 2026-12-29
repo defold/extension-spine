@@ -37,35 +37,58 @@ namespace dmSpine
         return true;
     }
 
-static inline void addVertex(dmSpine::SpineVertex* vertex, float x, float y, float z, float u, float v, float r, float g, float b, float a, float dark_r, float dark_g, float dark_b, float page_index)
+static inline dmVMath::Vector4 ToVector4(const spColor& color)
 {
-   vertex->x = x;
-   vertex->y = y;
-   vertex->z = z;
-   vertex->u = u;
-   vertex->v = v;
-   vertex->r = r;
-   vertex->g = g;
-   vertex->b = b;
-   vertex->a = a;
-   vertex->dark_r = dark_r;
-   vertex->dark_g = dark_g;
-   vertex->dark_b = dark_b;
-   vertex->page_index = page_index;
+    return dmVMath::Vector4(color.r, color.g, color.b, color.a);
 }
 
-static inline void addVertex(dmSpine::GuiSpineVertex* vertex, float x, float y, float z, float u, float v, float r, float g, float b, float a, float, float, float, float page_index)
+static inline void SetColors(SpineVertex& vertex, const dmVMath::Vector4& color, const spColor* dark_color)
 {
-   vertex->x = x;
-   vertex->y = y;
-   vertex->z = z;
-   vertex->u = u;
-   vertex->v = v;
-   vertex->r = r;
-   vertex->g = g;
-   vertex->b = b;
-   vertex->a = a;
-   vertex->page_index = page_index;
+    const PackedColor black = {0, 0, 0, 255};
+    vertex.color     = PackColor(color.getX(), color.getY(), color.getZ(), color.getW());
+    vertex.darkcolor = dark_color ? PackColor(dark_color->r, dark_color->g, dark_color->b, 1.0f) : black;
+}
+
+// The engine-owned GUI vertex format has float colors and no dark color
+static inline void SetColors(GuiSpineVertex& vertex, const dmVMath::Vector4& color, const spColor*)
+{
+    vertex.r = color.getX();
+    vertex.g = color.getY();
+    vertex.b = color.getZ();
+    vertex.a = color.getW();
+}
+
+static inline void SetUV(SpineVertex& vertex, const float* uv)
+{
+    vertex.u = PackUnorm16(uv[0]);
+    vertex.v = PackUnorm16(uv[1]);
+}
+
+static inline void SetUV(GuiSpineVertex& vertex, const float* uv)
+{
+    vertex.u = uv[0];
+    vertex.v = uv[1];
+}
+
+// Creates a vertex with everything that is the same for all vertices of a slot. The tint only applies to the light color.
+template <typename VertexType>
+static inline VertexType CreateSlotVertex(const spSlot* slot, const spColor* attachment_color, const dmVMath::Vector4& skeleton_tint)
+{
+    VertexType vertex = {};
+    SetColors(vertex, dmVMath::MulPerElem(dmVMath::MulPerElem(skeleton_tint, ToVector4(slot->color)), ToVector4(*attachment_color)), slot->darkColor);
+    return vertex;
+}
+
+template <typename VertexType>
+static inline void WriteVertex(VertexType& out, const VertexType& slot_vertex, const dmVMath::Matrix4& world, const float* position, const float* uv)
+{
+    // Spine positions are 2D, so the z column of the matrix isn't needed
+    const dmVMath::Vector4 p = world.getCol0() * position[0] + world.getCol1() * position[1] + world.getCol3();
+    out = slot_vertex;
+    out.x = p.getX();
+    out.y = p.getY();
+    out.z = p.getZ();
+    SetUV(out, uv);
 }
 
 template <typename T>
@@ -330,6 +353,7 @@ static uint32_t GenerateVertexDataInternal(dmArray<VertexType>& vertex_buffer, c
     int vindex_start            = vindex;
     uint32_t max_triangle_count = 0;
     uint32_t estimated_vcount   = CalcVertexBufferSize(skeleton, skeleton_clipper, &max_triangle_count);
+    const dmVMath::Vector4 skeleton_tint = dmVMath::MulPerElem(ToVector4(skeleton->color), color_tint);
 
     EnsureArrayFitsNumber(scratch_vertex_floats, max_triangle_count);
     EnsureArrayFitsNumber(vertex_buffer, estimated_vcount);
@@ -349,36 +373,14 @@ static uint32_t GenerateVertexDataInternal(dmArray<VertexType>& vertex_buffer, c
             continue;
         }
 
-        spColor* slot_color = &slot->color;
-        if (!HasRenderableAlpha(slot_color->a) || !slot->bone->active)
+        if (!HasRenderableAlpha(slot->color.a) || !slot->bone->active)
         {
             spSkeletonClipping_clipEnd(skeleton_clipper, slot);
             continue;
         }
 
         uint32_t batch_vindex_start = vindex;
-        const spColor* skeleton_color = &skeleton->color;
-        // Calculate the tinting color based on the skeleton's color
-        // and the slot's color. Each color channel is given in the
-        // range [0-1], you may have to multiply by 255 and cast to
-        // and int if your engine uses integer ranges for color channels.
-        float tintR = skeleton_color->r * slot_color->r;
-        float tintG = skeleton_color->g * slot_color->g;
-        float tintB = skeleton_color->b * slot_color->b;
-        float tintA = skeleton_color->a * slot_color->a;
 
-        float blackTintR = 0;
-        float blackTintG = 0;
-        float blackTintB = 0;
-        const spColor* slot_dark_color = slot->darkColor;
-        if (slot_dark_color)
-        {
-            blackTintR = slot_dark_color->r;
-            blackTintG = slot_dark_color->g;
-            blackTintB = slot_dark_color->b;
-        }
-
-        float page_index       = 0;
         spColor* color         = 0x0;
         uint16_t* indices      = 0;
         uint32_t vertex_count  = 0;
@@ -457,20 +459,12 @@ static uint32_t GenerateVertexDataInternal(dmArray<VertexType>& vertex_buffer, c
             indices_count = skeleton_clipper->clippedTriangles->size;
         }
 
-        const float colorR = tintR * color->r * color_tint.getX();
-        const float colorG = tintG * color->g * color_tint.getY();
-        const float colorB = tintB * color->b * color_tint.getZ();
-        const float colorA = tintA * color->a * color_tint.getW();
-
-        const float darkColorR = blackTintR;
-        const float darkColorG = blackTintG;
-        const float darkColorB = blackTintB;
+        const VertexType slot_vertex = CreateSlotVertex<VertexType>(slot, color, skeleton_tint);
 
         for (int i = 0; i < indices_count; ++i)
         {
             int index = indices[i] << 1;
-            const dmVMath::Vector4 p = world * dmVMath::Point3(vertices[index], vertices[index + 1], 0.0f);
-            addVertex(&vertex_buffer[vindex++], p.getX(), p.getY(), p.getZ(), uvs[index], uvs[index + 1], colorR, colorG, colorB, colorA, darkColorR, darkColorG, darkColorB, page_index);
+            WriteVertex(vertex_buffer[vindex++], slot_vertex, world, vertices + index, uvs + index);
         }
 
         if (draw_descs_out)
@@ -509,6 +503,10 @@ uint32_t GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<
 {
     uint32_t vindex_start = vertex_buffer.Size();
 
+    // A local copy, as the compiler has to assume that writing the byte colors of a vertex can change the referenced matrix
+    const dmVMath::Matrix4 transform = world;
+    const dmVMath::Vector4 skeleton_tint = dmVMath::MulPerElem(ToVector4(skeleton->color), color_tint);
+
     for (int s = 0; s < skeleton->slotsCount; ++s)
     {
         spSlot* slot = skeleton->drawOrder[s];
@@ -519,31 +517,12 @@ uint32_t GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<
             continue;
         }
 
-        spColor* slot_color = &slot->color;
-        if (!HasRenderableAlpha(slot_color->a) || !slot->bone->active)
+        if (!HasRenderableAlpha(slot->color.a) || !slot->bone->active)
         {
             spSkeletonClipping_clipEnd(skeleton_clipper, slot);
             continue;
         }
 
-        const spColor* skeleton_color = &skeleton->color;
-        float tintR = skeleton_color->r * slot_color->r;
-        float tintG = skeleton_color->g * slot_color->g;
-        float tintB = skeleton_color->b * slot_color->b;
-        float tintA = skeleton_color->a * slot_color->a;
-
-        float blackTintR = 0;
-        float blackTintG = 0;
-        float blackTintB = 0;
-        const spColor* slot_dark_color = slot->darkColor;
-        if (slot_dark_color)
-        {
-            blackTintR = slot_dark_color->r;
-            blackTintG = slot_dark_color->g;
-            blackTintB = slot_dark_color->b;
-        }
-
-        float page_index = 0;
         spColor* color = 0;
         uint16_t* indices = 0;
         uint32_t vertex_count = 0;
@@ -612,27 +591,21 @@ uint32_t GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<
             indices_count = skeleton_clipper->clippedTriangles->size;
         }
 
-        const float colorR = tintR * color->r * color_tint.getX();
-        const float colorG = tintG * color->g * color_tint.getY();
-        const float colorB = tintB * color->b * color_tint.getZ();
-        const float colorA = tintA * color->a * color_tint.getW();
-
-        const float darkColorR = blackTintR;
-        const float darkColorG = blackTintG;
-        const float darkColorB = blackTintB;
+        const SpineVertex slot_vertex = CreateSlotVertex<SpineVertex>(slot, color, skeleton_tint);
 
         uint32_t vertex_base = EnsureArrayFitsNumberGeometric(vertex_buffer, vertex_count);
         uint32_t batch_index_start = EnsureArrayFitsNumberGeometric(index_buffer, indices_count);
+        SpineVertex* out_vertices = vertex_buffer.Begin() + vertex_base;
+        uint32_t* out_indices = index_buffer.Begin() + batch_index_start;
         for (uint32_t i = 0; i < vertex_count; ++i)
         {
             uint32_t index = i << 1;
-            const dmVMath::Vector4 p = world * dmVMath::Point3(vertices[index], vertices[index + 1], 0.0f);
-            addVertex(&vertex_buffer[vertex_base + i], p.getX(), p.getY(), p.getZ(), uvs[index], uvs[index + 1], colorR, colorG, colorB, colorA, darkColorR, darkColorG, darkColorB, page_index);
+            WriteVertex(out_vertices[i], slot_vertex, transform, vertices + index, uvs + index);
         }
 
         for (uint32_t i = 0; i < indices_count; ++i)
         {
-            index_buffer[batch_index_start + i] = vertex_base + indices[i];
+            out_indices[i] = vertex_base + indices[i];
         }
 
         if (draw_descs_out)

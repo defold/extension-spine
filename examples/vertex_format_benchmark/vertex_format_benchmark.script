@@ -1,0 +1,67 @@
+-- Static scenes for measuring what the vertex format and vertex generation cost:
+--   mesh:            every model has 4 meshes of 256 vertices.
+--   mesh black tint: the same with a dark color on every slot.
+--   quads:           every model has 256 region attachments.
+--   empty:           no models, to see what the rest of the frame costs.
+-- The scenes have 307200 vertices in one draw call, cover the same few pixels and play no animation.
+--
+-- The window shows the frame time. For more detail, use the Remotery profiler. Release builds include it if the app
+-- manifest has "Profiler" set to "Always". In its "Main" window, below "DrawRenderList":
+--   Dispatch_Batch:         generating the vertices
+--   *SetVertexBufferData:   uploading them
+-- "SpineVertexSize" below "Global Properties" is the number of uploaded bytes.
+
+local MODEL_COUNT = 300
+local MODEL_SCALE = 0.02 -- 2x2 pixels, to keep the time spent on pixels small
+local OFFSET = 40.0625 -- Half a quad more than a whole pixel, as the pixels would only show the transparent corners of the quads otherwise
+local LABEL_UPDATE_INTERVAL = 0.5
+
+local SCENES = {
+	{ name = "Mesh",            factory = "#factory_mesh" },
+	{ name = "Mesh black tint", factory = "#factory_mesh_black_tint" },
+	{ name = "Quads",           factory = "#factory_quads" },
+	{ name = "Empty" },
+}
+
+local function reset_timer(self)
+	self.start = socket.gettime()
+	self.frame_count = 0
+end
+
+local function show_scene(self, scene)
+	go.delete(self.ids)
+	self.ids = {}
+	self.scene = scene
+	self.label = "Measuring..."
+	if scene.factory then
+		for i = 0, MODEL_COUNT - 1 do
+			local position = vmath.vector3(OFFSET + (i % 20) * 8, OFFSET + math.floor(i / 20) * 8, 0)
+			self.ids[#self.ids + 1] = factory.create(scene.factory, position, nil, nil, MODEL_SCALE)
+		end
+	end
+	reset_timer(self)
+end
+
+function init(self)
+	self.ids = {}
+	show_scene(self, SCENES[1])
+end
+
+function update(self, dt)
+	self.frame_count = self.frame_count + 1
+	local elapsed = socket.gettime() - self.start
+	if elapsed >= LABEL_UPDATE_INTERVAL then
+		self.label = string.format("%.2f ms per frame", elapsed * 1000 / self.frame_count)
+		reset_timer(self)
+	end
+
+	imgui.begin_window("Vertex format benchmark", nil, imgui.WINDOWFLAGS_ALWAYSAUTORESIZE)
+	for _, scene in ipairs(SCENES) do
+		if imgui.button(scene.name) then
+			show_scene(self, scene)
+		end
+	end
+	imgui.text(self.scene.name)
+	imgui.text(self.label)
+	imgui.end_window()
+end
