@@ -33,6 +33,22 @@ struct GeometryFixture
         return slot;
     }
 
+    spine::RegionAttachment* AddRegion(const char* name, float x, int frames = 1)
+    {
+        using namespace spine;
+        SlotData* slot = AddSlot(name, 0);
+        Sequence* sequence = new Sequence(frames, frames > 1);
+        for (int i = 0; i < frames; ++i)
+            sequence->getRegions()[i] = &m_Region;
+        RegionAttachment* region = new RegionAttachment(name, sequence);
+        region->setX(x);
+        region->setWidth(2);
+        region->setHeight(2);
+        region->updateSequence();
+        m_Data.getDefaultSkin()->setAttachment(slot->getIndex(), name, region);
+        return region;
+    }
+
     spine::MeshAttachment* AddMesh(const char* name, float x)
     {
         using namespace spine;
@@ -83,14 +99,7 @@ struct ClippedGeometryFixture : GeometryFixture
         mesh->updateSequence();
         mesh->getColor().set(1, 1, 0.5f, 0.5f);
 
-        m_Outside = AddSlot("outside", 0);
-        Sequence* sequence = new Sequence(1, false);
-        sequence->getRegions()[0] = &m_Region;
-        m_Quad = new RegionAttachment("outside", sequence);
-        m_Quad->setX(-8);
-        m_Quad->setWidth(2);
-        m_Quad->setHeight(2);
-        m_Quad->updateSequence();
-        m_Data.getDefaultSkin()->setAttachment(m_Outside->getIndex(), "outside", m_Quad);
+        m_Quad = AddRegion("outside", -8);
+        m_Outside = m_Data.getSlots()[2];
     }
 };

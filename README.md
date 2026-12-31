@@ -6,6 +6,8 @@
 
 Defold [native extension](https://www.defold.com/manuals/extensions/) for interacting with Spine animations.
 
+Spine 4.3 requires Defold 1.14.4 or later for the public SIMD API.
+
 [Manual, API and setup instructions](https://www.defold.com/extension-spine/) is available on the official Defold site.
 
 ## Pull requests
@@ -26,11 +28,11 @@ The native runner compiles the Spine runtime once in a temporary directory
 and runs every `tests/native/test_*.cpp` suite. Set `CXX` to select the
 compiler.
 
-CI also tests the Defold vertex writers and render dispatch. The cache tests
+CI also tests the SIMD bounds calculation, Defold vertex writers and render dispatch. The cache tests
 read back vertex and index buffers from Defold's null graphics adapter after
 changing attachments, slot visibility and scenes between draws in one frame.
 To include those tests locally on macOS or Linux, unpack
-the [Defold 1.14.2 SDK](https://d.defold.com/archive/stable/6e41e89fcfe6b560631b4387edbe3740c398f73c/engine/defoldsdk.zip)
+the [Defold 1.14.4 alpha SDK](https://d.defold.com/archive/alpha/be3e532cadd7f4a22083a5feaf99172c7d1e234c/engine/defoldsdk.zip)
 and point `DYNAMO_HOME` at its `defoldsdk` directory.
 
 ```sh
@@ -93,7 +95,7 @@ To update the runtime:
 
 Rebuild the plugin libraries and JAR after changing the native or Java plugin code, or shared runtime code.
 
-The GUI plugin requires Defold 1.14.1 or later, with `IGuiCustomNode.migrateScene(GuiSceneMigrationContext)` and the `create`/`build` callbacks that receive `GuiBuildContext`, task, node and layout arguments. Bob shares one context across all custom nodes in each GUI task. Use the matching Defold SDK when rebuilding it, and update Bob and the Spine plugin together when building legacy GUI files.
+The GUI plugin uses `IGuiCustomNode.migrateScene(GuiSceneMigrationContext)` and the `create`/`build` callbacks that receive `GuiBuildContext`, task, node and layout arguments. Bob shares one context across all custom nodes in each GUI task. Use the matching Defold SDK when rebuilding it, and update Bob and the Spine plugin together when building legacy GUI files.
 
 ### Bob validation
 

@@ -15,6 +15,8 @@ _Spine_ is a third party animation tool by Esoteric Software. Spine animation pr
 
 ## Requirements
 
+The Spine 4.3 extension requires Defold 1.14.4 or later.
+
 ### Installation
 To use this library in your Defold project, add the needed version URL to your game.project dependencies from [Releases](https://github.com/defold/extension-spine/releases):
 

@@ -32,7 +32,7 @@ flags+=(-I"$root/defold-spine/include")
 # Each suite defines its own main and Spine extension. Share the runtime objects.
 (
     cd "$build"
-    "$cxx" "${flags[@]}" -c "$root"/defold-spine/commonsrc/spine/*.cpp "$root"/defold-spine/commonsrc/geometry.cpp
+    "$cxx" "${flags[@]}" -c "$root"/defold-spine/commonsrc/spine/*.cpp
 )
 for test_source in tests/native/test_*.cpp; do
     name=$(basename "$test_source" .cpp)
@@ -45,9 +45,15 @@ if [[ $# -eq 0 ]]; then
     exit 0
 fi
 
-echo "Running test_vertices for $platform with $sdk"
 src="$root/defold-spine"
 
+echo "Running test_geometry for $platform with $sdk"
+flags+=(-isystem "$sdk/sdk/include")
+"$cxx" "${flags[@]}" -O2 -c "$src/commonsrc/geometry.cpp" -o "$build/geometry.o"
+"$cxx" "${flags[@]}" tests/native/defold/test_geometry.cpp "$build"/*.o -o "$build/test_geometry"
+"$build/test_geometry"
+
+echo "Running test_vertices for $platform"
 export PYTHONPATH="$sdk/ext/lib/python:$sdk/lib/python"
 export PYTHONDONTWRITEBYTECODE=1
 "$sdk/ext/bin/$platform/protoc" --plugin=protoc-gen-ddf="$sdk/bin/ddfc_cxx" --ddf_out="$build" \
@@ -56,7 +62,7 @@ export PYTHONDONTWRITEBYTECODE=1
 # Share the production vertex writer between the layout and dispatch tests.
 flags+=(-O1 -ffunction-sections -fdata-sections -fvisibility=hidden
     -DDM_DEBUG -DDDF_EXPOSE_DESCRIPTORS '-DDLIB_LOG_DOMAIN="SPINEEXT"'
-    -I"$src/src" -I"$build" -isystem "$sdk/sdk/include" -isystem "$sdk/include" -isystem "$sdk/ext/include")
+    -I"$src/src" -I"$build" -isystem "$sdk/include" -isystem "$sdk/ext/include")
 "$cxx" "${flags[@]}" -c "$src/commonsrc/vertices.cpp" -o "$build/vertices.o"
 lib="$sdk/lib/$platform"
 suffix=""

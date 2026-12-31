@@ -2,7 +2,8 @@
 // Licensed under the Defold License version 1.0. See LICENSE.
 
 #include <assert.h>
-#include "geometry_fixture.h"
+#include <math.h>
+#include "../geometry_fixture.h"
 
 namespace spine
 {
@@ -14,6 +15,62 @@ namespace spine
 
 using namespace dmSpine;
 using namespace spine;
+
+static void CheckBounds(GeometryFixture& f, Skeleton& skeleton)
+{
+    float x, y, width, height;
+    skeleton.getBounds(x, y, width, height);
+    SpineModelBounds bounds;
+    GetSkeletonBounds(&skeleton, bounds, f.m_Context.m_Positions, 0);
+    // Allow platform differences in fused multiply-add rounding.
+    assert(fabsf(bounds.minX - x) < 0.00001f && fabsf(bounds.minY - y) < 0.00001f);
+    assert(fabsf(bounds.maxX - (x + width)) < 0.00001f && fabsf(bounds.maxY - (y + height)) < 0.00001f);
+}
+
+static void TestRegionBounds()
+{
+    GeometryFixture f;
+    f.AddRegion("transparent", -7)->getColor().a = 0;
+    RegionAttachment* region = f.AddRegion("sequence", 3, 2);
+    region->setRotation(37);
+    region->setHeight(6);
+    region->updateSequence();
+    // Simulate differently trimmed atlas frames.
+    for (int i = 0; i < 8; i += 2)
+        region->getSequence().getOffsets(1)[i] += 9;
+    Skeleton skeleton(f.m_Data);
+    skeleton.setScale(-1.25f, 0.5f);
+    skeleton.setPosition(3, -2);
+    skeleton.getBones()[0]->getPose().setRotation(23);
+    skeleton.getBones()[0]->getPose().setShearY(17);
+    skeleton.updateWorldTransform(Physics_None);
+    CheckBounds(f, skeleton);
+    skeleton.getSlots()[1]->getAppliedPose().setSequenceIndex(1);
+    CheckBounds(f, skeleton);
+    assert(f.m_Context.m_Positions.size() == 0);
+
+    skeleton.getBones()[0]->setActive(false);
+    SpineModelBounds bounds;
+    GetSkeletonBounds(&skeleton, bounds, f.m_Context.m_Positions, 0);
+    assert(bounds.minX > bounds.maxX && bounds.minY > bounds.maxY);
+}
+
+static void TestMixedBounds()
+{
+    GeometryFixture f;
+    f.AddRegion("region", 5);
+    MeshAttachment* mesh = f.AddMesh("mesh", -3);
+    Skeleton skeleton(f.m_Data);
+    skeleton.updateWorldTransform(Physics_None);
+    // Cover a vector of four vertices followed by each possible tail length.
+    for (int n = 4; n <= 7; ++n)
+    {
+        mesh->setWorldVerticesLength(n * 2);
+        mesh->getVertices().add(-2.0f * n);
+        mesh->getVertices().add(3.0f * n);
+        CheckBounds(f, skeleton);
+    }
+}
 
 // Inspect the exact slot data consumed by the model, editor and GUI writers.
 struct Capture
@@ -167,6 +224,8 @@ static void TestRejectedGeometry()
 int main()
 {
     Bone::setYDown(false);
+    TestRegionBounds();
+    TestMixedBounds();
     TestReplacement();
     TestTransparentMeshes();
     TestCacheLifetime();
