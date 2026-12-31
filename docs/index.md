@@ -42,7 +42,7 @@ Spine animations used to be part of the main Defold engine. Starting with Defold
 
     * Use search-and-replace in a text editor
 
-    * Use this [python3 script](./defold-spine/misc/migrate.py) to update do the search and replace for you. The script only replaces
+    * Use this [python3 script](https://github.com/defold/extension-spine/blob/main/defold-spine/misc/migrate.py) to update do the search and replace for you. The script only replaces
     the suffix from `.json` to `.spinejson`:
 
         `<project root>: python3 ./defold-spine/misc/migrate.py`
