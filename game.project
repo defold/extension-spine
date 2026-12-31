@@ -5,6 +5,9 @@ render = /examples/draw_passes/draw_passes.renderc
 [script]
 shared_state = 1
 
+[automation_bridge]
+application_api = 1
+
 [spine]
 max_count = 8196
 
@@ -23,7 +26,7 @@ dependencies#0 = https://github.com/defold/extension-imgui/archive/refs/heads/ma
 
 [library]
 include_dirs = defold-spine
-defold_min_version = 1.14.1
+defold_min_version = 1.14.4
 
 [input]
 game_binding = /imgui.input_bindingc

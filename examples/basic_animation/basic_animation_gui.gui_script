@@ -70,6 +70,10 @@ function update(self, dt)
 end
 
 function on_message(self, message_id, message, sender)
+	if message_id == hash("test_callback_reload") then
+		require("examples.basic_animation.reload_regression").test_gui(self.spine_node)
+		return
+	end
 	pprint("GUI message", message_id, message)
 end
 
@@ -80,10 +84,11 @@ function on_input(self, action_id, action)
 		if self.ik_mode == "follow" then
 			gui.set_position(self.ik_target, vmath.vector3(action.x, action.y, 0))
 		end
-	elseif action_id == hash("mouse_button_right") and action.pressed then
+	elseif (action_id == hash("mouse_button_right") or action_id == hash("key_b")) and action.pressed then
 		if self.is_playing then
 			gui.cancel_spine(self.spine_node, { track = 1 })
 			self.is_playing = false
+			print("GUI animation cancelled on track 1")
 		else
 			play_gui_animation(self)
 		end
@@ -145,4 +150,4 @@ function on_input(self, action_id, action)
 end
 
 function on_reload(self)
-end 
+end

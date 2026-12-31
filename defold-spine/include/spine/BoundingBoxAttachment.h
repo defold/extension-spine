@@ -27,28 +27,28 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_BOUNDINGBOXATTACHMENT_H_
-#define SPINE_BOUNDINGBOXATTACHMENT_H_
+#ifndef Spine_BoundingBoxAttachment_h
+#define Spine_BoundingBoxAttachment_h
 
-#include <spine/dll.h>
-#include <spine/Attachment.h>
 #include <spine/VertexAttachment.h>
-#include <spine/Atlas.h>
-#include <spine/Slot.h>
+#include <spine/Color.h>
+#include <spine/SpineObject.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	/// Attachment that has a polygon for bounds checking.
+	class SP_API BoundingBoxAttachment : public VertexAttachment {
+		RTTI_DECL
 
-typedef struct spBoundingBoxAttachment {
-	spVertexAttachment super;
-	spColor color;
-} spBoundingBoxAttachment;
+	public:
+		explicit BoundingBoxAttachment(const String &name);
 
-SP_API spBoundingBoxAttachment *spBoundingBoxAttachment_create(const char *name);
+		Color &getColor();
 
-#ifdef __cplusplus
+		virtual Attachment &copy() override;
+
+	private:
+		Color _color;
+	};
 }
-#endif
 
-#endif /* SPINE_BOUNDINGBOXATTACHMENT_H_ */
+#endif /* Spine_BoundingBoxAttachment_h */

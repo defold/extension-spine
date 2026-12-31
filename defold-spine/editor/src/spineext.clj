@@ -260,9 +260,12 @@
 
 (set! *warn-on-reflection* false)
 
-(defn transform-vertices-as-vec [vertices]
-  ; vertices is a SpineVertex array. Each one is unpacked into [x y z u v r g b a page_index].
-  (map (fn [vert] (vec (.toGuiVertex vert))) vertices))
+(defn transform-vertices-as-vec [vertices [r g b a]]
+  ;; Apply GUI tint and inherited opacity after unpacking the slot color.
+  (mapv (fn [vert]
+          (let [[x y z u v cr cg cb ca page] (.toGuiVertex vert)]
+            [x y z u v (* cr r) (* cg g) (* cb b) (* ca a) page]))
+        vertices))
 
 (set! *warn-on-reflection* true)
 

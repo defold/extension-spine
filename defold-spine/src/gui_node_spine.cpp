@@ -1,6 +1,8 @@
 #include "gui_node_spine.h"
 #include "res_spine_scene.h"
-#include "spine_skin.h"
+#include "spine_skin_utils.h"
+#include "spine_ik.h"
+#include "spine_track_bindings.h"
 #include <common/vertices.h>
 
 #include <dmsdk/dlib/buffer.h>
@@ -12,16 +14,22 @@
 #include <dmsdk/gamesys/gui.h>
 #include <dmsdk/script/script.h>
 
-#include <spine/extension.h>
+#include <spine/Extension.h>
 #include <spine/Skeleton.h>
-#include <spine/SkeletonClipping.h>
 #include <spine/Slot.h>
+#include <spine/SlotData.h>
 #include <spine/AnimationState.h>
+#include <spine/Animation.h>
 #include <spine/Attachment.h>
 #include <spine/RegionAttachment.h>
 #include <spine/MeshAttachment.h>
 #include <spine/Bone.h>
+#include <spine/BoneData.h>
 #include <spine/IkConstraint.h>
+#include <spine/Skin.h>
+#include <spine/Event.h>
+#include <spine/EventData.h>
+#include <spine/Constraint.h>
 
 #include "spine_ddf.h" // generated from the spine_ddf.proto
 #include "script_spine_gui.h"
@@ -40,21 +48,24 @@ static const dmhash_t SPINE_CREATE_BONES        = dmHashString64("spine_create_b
 
 struct GuiNodeTypeContext
 {
-    spSkeletonClipping* m_SkeletonClipper;
+    GeometryContext m_Geometry;
 };
 
-struct InternalGuiNode
+struct BoneBinding
+{
+    dmGui::HNode m_Node;
+    dmhash_t     m_QualifiedName;
+    dmhash_t     m_Name;
+    spine::Bone* m_Bone;
+};
+
+struct InternalGuiNode : SpineSceneInstance
 {
     dmhash_t            m_SpinePath;
     SpineSceneResource* m_SpineScene;
-
-    spSkeleton*         m_SkeletonInstance;
-    spAnimationState*   m_AnimationStateInstance;
     dmArray<dmSpine::GuiSpineAnimationTrack> m_AnimationTracks;
-    dmArray<dmScript::LuaCallbackInfo*> m_DeferredCallbacks;
+    TrackCallbacks      m_Callbacks;
     
-    WornSkin            m_Skin;
-
     dmVMath::Matrix4    m_Transform; // the world transform
 
     dmGui::HScene       m_GuiScene;
@@ -62,35 +73,29 @@ struct InternalGuiNode
     dmGui::AdjustMode   m_AdjustMode;
     const char*         m_Id;
 
-    dmArray<dmGui::HNode>   m_BonesNodes;
-    dmArray<dmhash_t>       m_BonesIds;     // Matches 1:1 with m_BoneNodes     (each element is hash(scene_name/bone_name))
-    dmArray<dmhash_t>       m_BonesNames;   // Matches 1:1 with m_BoneNodes (each element is hash(bone_name)))
-    dmArray<spBone*>        m_Bones;        // Matches 1:1 with m_BoneNodes
+    dmArray<BoneBinding> m_Bones;
 
-    // IK targets for GUI spine nodes
-    dmArray<GuiIKTarget>    m_IKTargets;           // targets that follow GUI nodes
-    dmArray<GuiIKTarget>    m_IKTargetPositions;   // targets with fixed positions
-
-    uint32_t            m_CallbackInvocationDepth;
+    // GUI positions and node targets both persist until replaced or reset.
+    dmArray<GuiIKTarget> m_IKTargets;
 
     uint8_t             m_FindBones : 1;
     uint8_t             m_FirstUpdate : 1;
-    uint8_t             : 6;
+    uint8_t             m_IsClone : 1;
+    uint8_t             : 5;
 
     InternalGuiNode()
     : m_SpinePath(0)
     , m_SpineScene(0)
-    , m_SkeletonInstance(0)
-    , m_AnimationStateInstance(0)
-    , m_Skin()
     , m_Id(0)
-    , m_CallbackInvocationDepth(0)
     , m_FindBones(0)
     , m_FirstUpdate(1)
+    , m_IsClone(0)
     {}
 };
 
-static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones);
+static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones, bool reload = false);
+static void DestroySpineState(InternalGuiNode* node);
+static void ApplyIKTargets(InternalGuiNode* node);
 
 static bool GetCustomHashProperty(dmGui::HScene scene, dmGui::HNode node, dmhash_t property_id, dmhash_t* value)
 {
@@ -193,86 +198,28 @@ static GuiSpineAnimationTrack* GetTrackFromIndex(InternalGuiNode* node, int trac
     return &node->m_AnimationTracks[track_index];
 }
 
-static void DestroyDeferredCallbacks(InternalGuiNode* node)
+static void SendAnimationDone(InternalGuiNode* node, spine::AnimationState* state, spine::TrackEntry* entry, spine::Event* event)
 {
-    for (uint32_t i = 0; i < node->m_DeferredCallbacks.Size(); ++i)
-    {
-        dmScript::DestroyCallback(node->m_DeferredCallbacks[i]);
-    }
-    node->m_DeferredCallbacks.SetSize(0);
-}
-
-static void DestroyOrDeferCallback(InternalGuiNode* node, dmScript::LuaCallbackInfo* callback)
-{
-    if (!callback)
-        return;
-
-    // A callback can replace or cancel its own track while it is running. Keep
-    // its Lua userdata alive until callback teardown has completed.
-    if (node->m_CallbackInvocationDepth == 0)
-    {
-        dmScript::DestroyCallback(callback);
-        return;
-    }
-
-    if (node->m_DeferredCallbacks.Full())
-    {
-        node->m_DeferredCallbacks.SetCapacity(node->m_DeferredCallbacks.Capacity() + 4);
-    }
-    node->m_DeferredCallbacks.Push(callback);
-}
-
-static void ClearTrackCallback(InternalGuiNode* node, GuiSpineAnimationTrack* track)
-{
-    if (track->m_CallbackInfo)
-    {
-        dmScript::LuaCallbackInfo* callback = track->m_CallbackInfo;
-        track->m_CallbackInfo = 0x0;
-        DestroyOrDeferCallback(node, callback);
-    }
-}
-
-static void BeginCallback(InternalGuiNode* node)
-{
-    ++node->m_CallbackInvocationDepth;
-}
-
-static void EndCallback(InternalGuiNode* node)
-{
-    assert(node->m_CallbackInvocationDepth > 0);
-    --node->m_CallbackInvocationDepth;
-    if (node->m_CallbackInvocationDepth == 0)
-    {
-        DestroyDeferredCallbacks(node);
-    }
-}
-
-static void SendAnimationDone(InternalGuiNode* node, const spAnimationState* state, const spTrackEntry* entry, const spEvent* event)
-{
-    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->trackIndex);
+    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->getTrackIndex());
     if (!track)
         return;
 
     dmGameSystemDDF::SpineAnimationDone message;
-    message.m_AnimationId = dmHashString64(entry->animation->name);
+    message.m_AnimationId = dmHashString64(entry->getAnimation().getName().buffer());
     message.m_Playback    = track->m_Playback;
-    message.m_Track       = entry->trackIndex + 1; // Convert to 1-based indexing for API
+    message.m_Track       = entry->getTrackIndex() + 1; // Convert to 1-based indexing for API
 
     // Send to track-specific callback if available
     if (track->m_CallbackInfo && dmScript::IsCallbackValid(track->m_CallbackInfo))
     {
-        // Take a local copy of the callback pointer to avoid using a potentially
-        // cleared/replaced pointer if the Lua callback calls gui.play_spine_anim()
-        // (which may clear the track callback immediately).
-        // Fix https://github.com/defold/extension-spine/issues/240
+        // Consume the callback before Lua can reload or replace this track.
         dmScript::LuaCallbackInfo* cbk = track->m_CallbackInfo;
-        // Store callback ID to check if callback is still valid after execution
-        uint32_t callbackId = track->m_CallbackId;
+        track->m_CallbackInfo = 0;
 
         lua_State* L = dmScript::GetCallbackLuaContext(cbk);
         DM_LUA_STACK_CHECK(L, 0);
 
-        BeginCallback(node);
+        node->m_Callbacks.Begin();
         if (dmScript::SetupCallback(cbk))
         {
             dmGui::LuaPushNode(L, node->m_GuiScene, node->m_GuiNode);
@@ -282,34 +229,29 @@ static void SendAnimationDone(InternalGuiNode* node, const spAnimationState* sta
             dmScript::PCall(L, 4, 0); // instance + 3
             dmScript::TeardownCallback(cbk);
         }
-        EndCallback(node);
-
-        // Only clear callback if it hasn't been replaced during callback execution
-        // (user might have called gui.play_spine_anim from within the callback)
-        if (callbackId == track->m_CallbackId)
-        {
-            ClearTrackCallback(node, track);
-        }
+        node->m_Callbacks.End();
+        node->m_Callbacks.Release(cbk);
     }
 }
 
-static void SendSpineEvent(InternalGuiNode* node, const spAnimationState* state, const spTrackEntry* entry, const spEvent* event)
+static void SendSpineEvent(InternalGuiNode* node, spine::AnimationState* state, spine::TrackEntry* entry, spine::Event* event)
 {
-    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->trackIndex);
+    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->getTrackIndex());
     if (!track)
         return;
 
     dmGameSystemDDF::SpineEvent message;
-    message.m_AnimationId = dmHashString64(entry->animation->name);
-    message.m_EventId     = dmHashString64(event->data->name);
+    message.m_AnimationId = dmHashString64(entry->getAnimation().getName().buffer());
+    message.m_EventId     = dmHashString64(event->getData().getName().buffer());
     message.m_BlendWeight = 0.0f;//keyframe_event->m_BlendWeight;
-    message.m_T           = event->time;
-    message.m_Integer     = event->intValue;
-    message.m_Float       = event->floatValue;
-    message.m_String      = dmHashString64(event->stringValue?event->stringValue:"");
+    message.m_T           = event->getTime();
+    message.m_Integer     = event->getInt();
+    message.m_Float       = event->getFloat();
+    const char* event_string = event->getString().buffer();
+    message.m_String      = dmHashString64(event_string ? event_string : "");
     message.m_Node.m_Ref  = 0;
     message.m_Node.m_ContextTableRef = 0;
-    message.m_Track       = entry->trackIndex + 1; // Convert to 1-based indexing for API
+    message.m_Track       = entry->getTrackIndex() + 1; // Convert to 1-based indexing for API
 
     // Send to track-specific callback if available
     if (track->m_CallbackInfo && dmScript::IsCallbackValid(track->m_CallbackInfo))
@@ -321,7 +263,7 @@ static void SendSpineEvent(InternalGuiNode* node, const spAnimationState* state,
         lua_State* L = dmScript::GetCallbackLuaContext(cbk);
         DM_LUA_STACK_CHECK(L, 0);
 
-        BeginCallback(node);
+        node->m_Callbacks.Begin();
         if (dmScript::SetupCallback(cbk))
         {
             dmGui::LuaPushNode(L, node->m_GuiScene, node->m_GuiNode);
@@ -331,62 +273,37 @@ static void SendSpineEvent(InternalGuiNode* node, const spAnimationState* state,
             dmScript::PCall(L, 4, 0); // instance + 3
             dmScript::TeardownCallback(cbk);
         }
-        EndCallback(node);
+        node->m_Callbacks.End();
         
         // Note: For spine events, we don't clear the callback since events can occur multiple times
         // during an animation. The callback will be cleared when the animation completes or is cancelled.
     }
 }
 
-static void SpineEventListener(spAnimationState* state, spEventType type, spTrackEntry* entry, spEvent* event)
+static void SpineEventListener(spine::AnimationState* state, spine::EventType type, spine::TrackEntry* entry, spine::Event* event, void* user_data)
 {
-    InternalGuiNode* node = (InternalGuiNode*)state->userData;
-    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->trackIndex);
+    InternalGuiNode* node = (InternalGuiNode*)user_data;
+    // A prior event in this queue may have started a replacement animation.
+    GuiSpineAnimationTrack* track = GetTrackFromIndex(node, entry->getTrackIndex());
+    if (!AcceptTrackEvent(track, entry, type))
+        return;
 
     switch (type)
     {
-    // case SP_ANIMATION_START:
-    //     printf("Animation %s started on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
-    // case SP_ANIMATION_INTERRUPT:
-    //     printf("Animation %s interrupted on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
-    // case SP_ANIMATION_END:
-    //     printf("Animation %s ended on track %i\n", entry->animation->name, entry->trackIndex);
-    //     break;
-    case SP_ANIMATION_COMPLETE:
-        {
-            if (!track)
-                break;
+    case spine::EventType_Complete:
+        if (!IsLooping(track->m_Playback))
+            SendAnimationDone(node, state, entry, event);
 
-            //printf("Animation %s complete on track %i\n", entry->animation->name, entry->trackIndex);
-            // TODO: Should we send event for looping animations as well?
-
-            if (!IsLooping(track->m_Playback))
-            {
-                // Only send the animation done event if it's not looping
-                // Note: SendAnimationDone will safely clear the callback with ID check
-                SendAnimationDone(node, state, entry, event);
-            }
-
-            if (IsPingPong(track->m_Playback))
-            {
-                entry->reverse = !entry->reverse;
-            }
-
-        }
+        track = GetTrackFromIndex(node, entry->getTrackIndex());
+        if (AcceptTrackEvent(track, entry, type) && IsPingPong(track->m_Playback))
+            track->m_AnimationInstance->setReverse(!track->m_AnimationInstance->getReverse());
         break;
-    case SP_ANIMATION_DISPOSE:
-        {
-            if (track && track->m_AnimationInstance == entry)
-            {
-                ClearTrackCallback(node, track);
-                track->m_AnimationInstance = nullptr;
-                track->m_AnimationId = 0;
-            }
-        }
+    case spine::EventType_Dispose:
+        node->m_Callbacks.Release(track->m_CallbackInfo);
+        track->m_AnimationInstance = nullptr;
+        track->m_AnimationId = 0;
         break;
-    case SP_ANIMATION_EVENT:
+    case spine::EventType_Event:
         SendSpineEvent(node, state, entry, event);
         break;
     default:
@@ -398,31 +315,32 @@ static const uint32_t INVALID_ANIMATION_INDEX = 0xFFFFFFFF;
 
 static inline uint32_t FindAnimationIndex(InternalGuiNode* node, dmhash_t animation)
 {
-    SpineSceneResource* spine_scene = node->m_SpineScene;
-    uint32_t* index = spine_scene->m_AnimationNameToIndex.Get(animation);
+    SpineSceneData* scene_data = node->m_SceneData;
+    uint32_t* index = scene_data->m_AnimationNameToIndex.Get(animation);
     return index ? *index : INVALID_ANIMATION_INDEX;
 }
 
 static bool PlayAnimation(InternalGuiNode* node, dmhash_t animation_id, dmGui::Playback playback,
                             float blend_duration, float offset, float playback_rate, int32_t track, dmScript::LuaCallbackInfo* callback)
 {
-    SpineSceneResource* spine_scene = node->m_SpineScene;
+    SpineSceneData* scene_data = node->m_SceneData;
     uint32_t index = FindAnimationIndex(node, animation_id);
     if (index == INVALID_ANIMATION_INDEX)
     {
         dmLogError("No animation '%s' found", dmHashReverseSafe64(animation_id));
         return false;
     }
-    else if (index >= spine_scene->m_Skeleton->animationsCount)
+    spine::Array<spine::Animation*>& animations = scene_data->m_Skeleton->getAnimations();
+    if (index >= animations.size())
     {
-        dmLogError("Animation index %u is too large. Number of animations are %u", index, spine_scene->m_Skeleton->animationsCount);
+        dmLogError("Animation index %u is too large. Number of animations are %u", index, (uint32_t)animations.size());
         return false;
     }
 
     int trackIndex = track - 1; // Convert from 1-based to 0-based indexing
     int loop = IsLooping(playback);
 
-    spAnimation* animation = spine_scene->m_Skeleton->animations[index];
+    spine::Animation* animation = animations[index];
 
     // Ensure we have enough tracks
     if (trackIndex >= node->m_AnimationTracks.Capacity())
@@ -432,34 +350,31 @@ static bool PlayAnimation(InternalGuiNode* node, dmhash_t animation_id, dmGui::P
 
     while (trackIndex >= node->m_AnimationTracks.Size())
     {
-        GuiSpineAnimationTrack track;
-        track.m_AnimationInstance = nullptr;
-        track.m_AnimationId = 0;
+        GuiSpineAnimationTrack track = {};
         track.m_Playback = dmGui::PLAYBACK_LOOP_FORWARD;
-        track.m_CallbackInfo = nullptr;
-        track.m_CallbackId = 0;
         node->m_AnimationTracks.Push(track);
     }
 
     GuiSpineAnimationTrack& targetTrack = node->m_AnimationTracks[trackIndex];
 
     // Clear any existing callback for this track
-    ClearTrackCallback(node, &targetTrack);
+    node->m_Callbacks.Release(targetTrack.m_CallbackInfo);
 
-    // Set up the track
+    // Replaying the same animation before its first update can synchronously
+    // dispose the old entry and clear its ID inside setAnimation().
+    targetTrack.m_AnimationInstance = &node->m_AnimationStateInstance->setAnimation(trackIndex, *animation, loop != 0);
+    targetTrack.m_QueuedEntry = 0;
     targetTrack.m_AnimationId = animation_id;
-    targetTrack.m_AnimationInstance = spAnimationState_setAnimation(node->m_AnimationStateInstance, trackIndex, animation, loop);
     targetTrack.m_Playback = playback;
     targetTrack.m_CallbackInfo = callback;
-    targetTrack.m_CallbackId++;
 
     // Configure animation properties
-    targetTrack.m_AnimationInstance->timeScale = playback_rate;
-    targetTrack.m_AnimationInstance->reverse = IsReverse(playback);
-    targetTrack.m_AnimationInstance->mixDuration = blend_duration;
-    targetTrack.m_AnimationInstance->trackTime = dmMath::Clamp(offset,
-        targetTrack.m_AnimationInstance->animationStart,
-        targetTrack.m_AnimationInstance->animationEnd);
+    targetTrack.m_AnimationInstance->setTimeScale(playback_rate);
+    targetTrack.m_AnimationInstance->setReverse(IsReverse(playback));
+    targetTrack.m_AnimationInstance->setMixDuration(blend_duration);
+    targetTrack.m_AnimationInstance->setTrackTime(dmMath::Clamp(offset,
+        targetTrack.m_AnimationInstance->getAnimationStart(),
+        targetTrack.m_AnimationInstance->getAnimationEnd()));
 
 
     return true;
@@ -467,7 +382,7 @@ static bool PlayAnimation(InternalGuiNode* node, dmhash_t animation_id, dmGui::P
 
 // SCRIPTING
 
-static void FindBones(InternalGuiNode* node);
+static void FindClonedBones(InternalGuiNode* node);
 
 bool SetScene(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_scene)
 {
@@ -477,10 +392,9 @@ bool SetScene(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t spine_scene)
     if (!resource)
         return false;
 
-    // If alias is the same but the underlying resource changed via override, we must rebind.
-    // Only early-out when both alias and resource pointer match.
+    // The wrapper remains stable across a resource recreate, but its generation changes.
     if (spine_scene == node->m_SpinePath && resource == node->m_SpineScene)
-        return true;
+        return ReloadSceneResource(scene, hnode, resource);
 
     return SetupNode(spine_scene, resource, node, true);
 }
@@ -494,22 +408,16 @@ dmhash_t GetScene(dmGui::HScene scene, dmGui::HNode hnode)
 dmGui::HNode GetBone(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t bone_id)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    if (node->m_FindBones)
+    FindClonedBones(node);
+    for (uint32_t i = 0; i < node->m_Bones.Size(); ++i)
     {
-        node->m_FindBones = 0;
-        FindBones(node);
+        if (node->m_Bones[i].m_QualifiedName == bone_id)
+            return node->m_Bones[i].m_Node;
     }
-    uint32_t count = node->m_BonesIds.Size();
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = 0; i < node->m_Bones.Size(); ++i)
     {
-        if (node->m_BonesIds[i] == bone_id)
-            return node->m_BonesNodes[i];
-    }
-    count = node->m_BonesNames.Size();
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        if (node->m_BonesNames[i] == bone_id)
-            return node->m_BonesNodes[i];
+        if (node->m_Bones[i].m_Name == bone_id)
+            return node->m_Bones[i].m_Node;
     }
     return 0;
 }
@@ -527,9 +435,9 @@ static void CancelTrackAnimation(InternalGuiNode* node, int32_t track_index)
     if (!track || !track->m_AnimationInstance)
         return;
 
-    spAnimationState_clearTrack(node->m_AnimationStateInstance, track->m_AnimationInstance->trackIndex);
+    node->m_AnimationStateInstance->clearTrack(track->m_AnimationInstance->getTrackIndex());
 
-    ClearTrackCallback(node, track);
+    node->m_Callbacks.Release(track->m_CallbackInfo);
     track->m_AnimationInstance = nullptr;
     track->m_AnimationId = 0;
 }
@@ -557,90 +465,102 @@ void CancelAnimation(dmGui::HScene scene, dmGui::HNode hnode, int32_t track)
 
 bool AddSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id_a, dmhash_t skin_id_b){
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    spSkin* skin_a = node->m_SpineScene->m_Skeleton->defaultSkin;
-    spSkin* skin_b = node->m_SpineScene->m_Skeleton->defaultSkin;
+    spine::Skin* skin_a = node->m_SceneData->m_Skeleton->getDefaultSkin();
+    spine::Skin* skin_b = node->m_SceneData->m_Skeleton->getDefaultSkin();
+    spine::Array<spine::Skin*>& skins = node->m_SceneData->m_Skeleton->getSkins();
 
     if (skin_id_a)
     {
-        uint32_t* index = node->m_SpineScene->m_SkinNameToIndex.Get(skin_id_a);
+        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id_a);
         if (!index)
         {
             dmLogError("No skin '%s' found", dmHashReverseSafe64(skin_id_a));
             return false;
         }
 
-        skin_a = node->m_SpineScene->m_Skeleton->skins[*index];
+        skin_a = skins[*index];
     }
 
     if (skin_id_b)
     {
-        uint32_t* index = node->m_SpineScene->m_SkinNameToIndex.Get(skin_id_b);
+        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id_b);
         if (!index)
         {
             dmLogError("No skin '%s' found", dmHashReverseSafe64(skin_id_b));
             return false;
         }
 
-        skin_b = node->m_SpineScene->m_Skeleton->skins[*index];
+        skin_b = skins[*index];
     }
 
-    spSkin_addSkin(skin_a,skin_b);
+    if (!skin_a || !skin_b)
+        return false;
+
+    MergeSkin(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
     return true;
 }
 
 bool CopySkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id_a, dmhash_t skin_id_b){
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    spSkin* skin_a = node->m_SpineScene->m_Skeleton->defaultSkin;
-    spSkin* skin_b = node->m_SpineScene->m_Skeleton->defaultSkin;
+    spine::Skin* skin_a = node->m_SceneData->m_Skeleton->getDefaultSkin();
+    spine::Skin* skin_b = node->m_SceneData->m_Skeleton->getDefaultSkin();
+    spine::Array<spine::Skin*>& skins = node->m_SceneData->m_Skeleton->getSkins();
 
     if (skin_id_a)
     {
-        uint32_t* index = node->m_SpineScene->m_SkinNameToIndex.Get(skin_id_a);
+        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id_a);
         if (!index)
         {
             return false;
         }
 
-        skin_a = node->m_SpineScene->m_Skeleton->skins[*index];
+        skin_a = skins[*index];
     }
     if (skin_id_b)
     {
-        uint32_t* index = node->m_SpineScene->m_SkinNameToIndex.Get(skin_id_b);
+        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id_b);
         if (!index)
         {
             return false;
         }
 
-        skin_b = node->m_SpineScene->m_Skeleton->skins[*index];
+        skin_b = skins[*index];
     }
 
-    spSkin_copySkin(skin_a,skin_b);
+    if (!skin_a || !skin_b)
+        return false;
+
+    MergeSkin(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
     return true;
 }
 
 bool ClearSkin(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t skin_id){
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    spSkin* skin = node->m_SpineScene->m_Skeleton->defaultSkin;
+    spine::Skin* skin = node->m_SceneData->m_Skeleton->getDefaultSkin();
+    spine::Array<spine::Skin*>& skins = node->m_SceneData->m_Skeleton->getSkins();
 
     if (skin_id)
     {
-        uint32_t* index = node->m_SpineScene->m_SkinNameToIndex.Get(skin_id);
+        uint32_t* index = node->m_SceneData->m_SkinNameToIndex.Get(skin_id);
         if (!index)
         {
             return false;
         }
 
-        skin = node->m_SpineScene->m_Skeleton->skins[*index];
+        skin = skins[*index];
     }
 
-    spSkin_clear(skin);
+    if (!skin)
+        return false;
+
+    ClearSkinAttachments(node->m_SceneData->m_RetainedAttachments, node->m_SkeletonInstance, skin);
     return true;
 }
 
 bool SetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    return SetSkin(node->m_SpineScene, node->m_SkeletonInstance, &node->m_Skin, skin_ids, count, missing);
+    return SetSkin(node, skin_ids, count, missing);
 }
 
 uint32_t GetSkin(dmGui::HScene scene, dmGui::HNode hnode, const dmhash_t** skin_ids)
@@ -671,10 +591,10 @@ bool SetCursor(dmGui::HScene scene, dmGui::HNode hnode, float cursor, int32_t tr
 
     float unit_0_1 = fmodf(cursor + 1.0f, 1.0f);
 
-    float duration = targetTrack->m_AnimationInstance->animationEnd - targetTrack->m_AnimationInstance->animationStart;
+    float duration = targetTrack->m_AnimationInstance->getAnimationEnd() - targetTrack->m_AnimationInstance->getAnimationStart();
     float t = unit_0_1 * duration;
 
-    targetTrack->m_AnimationInstance->trackTime = t;
+    SeekTrack(*targetTrack->m_AnimationInstance, t);
     return true;
 }
 
@@ -689,14 +609,14 @@ float GetCursor(dmGui::HScene scene, dmGui::HNode hnode, int32_t track)
         return 0.0f;
     }
 
-    spTrackEntry* entry = targetTrack->m_AnimationInstance;
+    spine::TrackEntry* entry = targetTrack->m_AnimationInstance;
     float unit = 0.0f;
     if (entry)
     {
-        float duration = entry->animationEnd - entry->animationStart;
+        float duration = entry->getAnimationEnd() - entry->getAnimationStart();
         if (duration != 0)
         {
-            unit = fmodf(entry->trackTime, duration) / duration;
+            unit = fmodf(entry->getTrackTime(), duration) / duration;
         }
     }
     return unit;
@@ -711,7 +631,7 @@ bool SetPlaybackRate(dmGui::HScene scene, dmGui::HNode hnode, float playback_rat
     if (!targetTrack || !targetTrack->m_AnimationInstance)
         return false;
 
-    targetTrack->m_AnimationInstance->timeScale = playback_rate;
+    targetTrack->m_AnimationInstance->setTimeScale(playback_rate);
     return true;
 }
 
@@ -724,15 +644,15 @@ float GetPlaybackRate(dmGui::HScene scene, dmGui::HNode hnode, int32_t track)
     if (!targetTrack || !targetTrack->m_AnimationInstance)
         return 1.0f;
 
-    return targetTrack->m_AnimationInstance->timeScale;
+    return targetTrack->m_AnimationInstance->getTimeScale();
 }
 
 bool SetAttachment(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t slot_id, dmhash_t attachment_id)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    SpineSceneResource* spine_scene = node->m_SpineScene;
+    SpineSceneData* scene_data = node->m_SceneData;
 
-    uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
+    uint32_t* index = scene_data->m_SlotNameToIndex.Get(slot_id);
     if (!index)
     {
         dmLogError("No slot named '%s'", dmHashReverseSafe64(slot_id));
@@ -742,7 +662,7 @@ bool SetAttachment(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t slot_id, dm
     const char* attachment_name = 0;
     if (attachment_id)
     {
-        const char** p_attachment_name = spine_scene->m_AttachmentHashToName.Get(attachment_id);
+        const char** p_attachment_name = scene_data->m_AttachmentHashToName.Get(attachment_id);
         if (!p_attachment_name)
         {
             dmLogError("No attachment named '%s'", dmHashReverseSafe64(attachment_id));
@@ -751,26 +671,40 @@ bool SetAttachment(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t slot_id, dm
         attachment_name = *p_attachment_name;
     }
 
-    spSlot* slot = node->m_SkeletonInstance->slots[*index];
+    spine::Array<spine::Slot*>& slots = node->m_SkeletonInstance->getSlots();
+    if (*index >= slots.size())
+        return false;
 
-    // it's a bit weird to use strings here, but we'd rather not use too much knowledge about the internals
-    return 1 == spSkeleton_setAttachment(node->m_SkeletonInstance, slot->data->name, attachment_name);
+    spine::Slot* slot = slots[*index];
+    spine::Attachment* attachment = 0;
+    if (attachment_name)
+    {
+        attachment = node->m_SkeletonInstance->getAttachment((int)*index, attachment_name);
+        if (!attachment)
+            return false;
+    }
+    slot->getPose().setAttachment(attachment);
+    return true;
 }
 
 bool SetSlotColor(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t slot_id, Vectormath::Aos::Vector4* color)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    SpineSceneResource* spine_scene = node->m_SpineScene;
+    SpineSceneData* scene_data = node->m_SceneData;
 
-    uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
+    uint32_t* index = scene_data->m_SlotNameToIndex.Get(slot_id);
     if (!index)
     {
         dmLogError("No slot named '%s'", dmHashReverseSafe64(slot_id));
         return false;
     }
 
-    spSlot* slot = node->m_SkeletonInstance->slots[*index];
-    spColor_setFromFloats(&slot->color, color->getX(), color->getY(), color->getZ(), color->getW());
+    spine::Array<spine::Slot*>& slots = node->m_SkeletonInstance->getSlots();
+    if (*index >= slots.size())
+        return false;
+
+    spine::Slot* slot = slots[*index];
+    slot->getPose().getColor().set(color->getX(), color->getY(), color->getZ(), color->getW());
 
     return true;
 }
@@ -778,80 +712,157 @@ bool SetSlotColor(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t slot_id, Vec
 void PhysicsTranslate(dmGui::HScene scene, dmGui::HNode hnode, Vectormath::Aos::Vector3* translation)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    spSkeleton_physicsTranslate(node->m_SkeletonInstance, translation->getX(), translation->getY());
+    node->m_SkeletonInstance->physicsTranslate(translation->getX(), translation->getY());
 }
 
 void PhysicsRotate(dmGui::HScene scene, dmGui::HNode hnode, Vectormath::Aos::Vector3* center, float degrees)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    spSkeleton_physicsRotate(node->m_SkeletonInstance, center->getX(), center->getY(), degrees);
+    node->m_SkeletonInstance->physicsRotate(center->getX(), center->getY(), degrees);
 }
 
 
 // END SCRIPTING
 
-static void DeleteBones(InternalGuiNode* node)
+static void UpdateTransform(dmGui::HScene scene, dmGui::HNode node, spine::Bone* bone)
 {
-    uint32_t count = node->m_BonesNodes.Size();
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        dmGui::DeleteNode(node->m_GuiScene, node->m_BonesNodes[i]);
-    }
-    node->m_BonesNodes.SetSize(0);
-    node->m_BonesIds.SetSize(0);
-    node->m_BonesNames.SetSize(0);
-    node->m_Bones.SetSize(0);
-}
+    spine::BonePose& pose = bone->getAppliedPose();
+    float rotation = pose.getWorldRotationX();
+    float sx = pose.getWorldScaleX();
+    float sy = pose.getWorldScaleY();
 
-static void UpdateTransform(dmGui::HScene scene, dmGui::HNode node, const spBone* bone)
-{
-    float radians = spBone_getWorldRotationX((spBone*)bone);
-    float sx = spBone_getWorldScaleX((spBone*)bone);
-    float sy = spBone_getWorldScaleY((spBone*)bone);
-
-    dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_POSITION, dmVMath::Vector4(bone->worldX, bone->worldY, 0, 0));
-    dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_EULER, dmVMath::Vector4(0, 0, radians, 0));
+    dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_POSITION, dmVMath::Vector4(pose.getWorldX(), pose.getWorldY(), 0, 0));
+    dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_EULER, dmVMath::Vector4(0, 0, rotation, 0));
     dmGui::SetNodeProperty(scene, node, dmGui::PROPERTY_SCALE, dmVMath::Vector4(sx, sy, 1, 0));
 }
 
-static dmGui::HNode CreateBone(dmGui::HScene scene, dmGui::HNode gui_parent, dmGui::AdjustMode adjust_mode, const char* spine_gui_node_id, spBone* bone)
+static bool AddBone(InternalGuiNode* node, spine::Bone* bone)
 {
-    dmVMath::Point3 position = dmVMath::Point3(bone->x, bone->y, 0);
+    dmGui::HScene scene = node->m_GuiScene;
+    spine::BonePose& pose = bone->getPose();
+    dmVMath::Point3 position = dmVMath::Point3(pose.getX(), pose.getY(), 0);
     dmGui::HNode gui_bone = dmGui::NewNode(scene, position, dmVMath::Vector3(0,0,0), dmGui::NODE_TYPE_BOX, 0);
     if (!gui_bone)
-        return 0;
+        return false;
 
+    // A clone keeps the original qualified Spine name for get_spine_bone.
+    // Bones added after clone_tree need their own scene-wide GUI IDs.
     char id_str[256];
-    dmSnPrintf(id_str, sizeof(id_str), "%s/%s", spine_gui_node_id, bone->data->name);
-    dmhash_t id = dmHashString64(id_str);
+    dmSnPrintf(id_str, sizeof(id_str), "%s/%s", node->m_Id, bone->getData().getName().buffer());
+    dmhash_t bone_id = dmHashString64(id_str);
+    dmhash_t gui_id = bone_id;
+    if (node->m_IsClone)
+    {
+        dmSnPrintf(id_str, sizeof(id_str), "__spine_bone_%u", (unsigned)gui_bone);
+        gui_id = dmHashString64(id_str);
+    }
 
-    dmGui::SetNodeId(scene, gui_bone, id);
-    dmGui::SetNodeAdjustMode(scene, gui_bone, adjust_mode);
-    dmGui::SetNodeParent(scene, gui_bone, gui_parent, false);
+    dmGui::SetNodeId(scene, gui_bone, gui_id);
+    dmGui::SetNodeAdjustMode(scene, gui_bone, node->m_AdjustMode);
+    dmGui::SetNodeParent(scene, gui_bone, node->m_GuiNode, false);
     dmGui::SetNodeIsBone(scene, gui_bone, true);
 
     UpdateTransform(scene, gui_bone, bone);
 
-    return gui_bone;
+    BoneBinding binding = {gui_bone, bone_id, dmHashString64(bone->getData().getName().buffer()), bone};
+    node->m_Bones.Push(binding);
+    return true;
 }
 
-static bool CreateBones(InternalGuiNode* node, dmGui::HScene scene, dmGui::HNode gui_parent, spBone* bone)
+static bool CreateBones(InternalGuiNode* node, spine::Bone* bone)
 {
-    dmGui::HNode gui_bone = CreateBone(scene, gui_parent, node->m_AdjustMode, node->m_Id, bone);
-    if (!gui_bone)
+    if (!AddBone(node, bone))
         return false;
-
-    node->m_BonesNodes.Push(gui_bone);
-    node->m_BonesIds.Push(dmGui::GetNodeId(scene, gui_bone));
-    node->m_BonesNames.Push(dmHashString64(bone->data->name));
-    node->m_Bones.Push(bone);
-
-    int count = bone->childrenCount;
-    for (int i = 0; i < count; ++i)
+    spine::Array<spine::Bone*>& children = bone->getChildren();
+    for (size_t i = 0; i < children.size(); ++i)
     {
-        spBone* child_bone = bone->children[i];
+        spine::Bone* child_bone = children[i];
 
-        if (!CreateBones(node, scene, gui_parent, child_bone))
+        if (!CreateBones(node, child_bone))
+            return false;
+    }
+    return true;
+}
+
+static void DetachBoneTargets(dmGui::HScene scene, const BoneBinding* bones, uint32_t count)
+{
+    if (!count)
+        return;
+
+    // Targets can follow a bone on another Spine node in this GUI scene.
+    const dmArray<dmGui::HNode>* nodes = GuiSpineGetNodes(scene);
+    for (uint32_t i = 0; nodes && i < nodes->Size(); ++i)
+    {
+        InternalGuiNode* owner = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, (*nodes)[i]);
+        if (!owner)
+            continue;
+        for (uint32_t j = owner->m_IKTargets.Size(); j > 0; --j)
+        {
+            dmGui::HNode target = owner->m_IKTargets[j - 1].m_TargetNode;
+            if (target == dmGui::INVALID_HANDLE)
+                continue;
+            for (uint32_t k = 0; k < count; ++k)
+            {
+                if (target == bones[k].m_Node)
+                {
+                    owner->m_IKTargets.EraseSwap(j - 1);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+static void RemoveBones(InternalGuiNode* node, const BoneBinding* bones, uint32_t count)
+{
+    dmGui::HScene scene = node->m_GuiScene;
+    DetachBoneTargets(scene, bones, count);
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        // Deleting a GUI node recursively deletes its children. Keep user-owned
+        // nodes alive on the Spine parent when their attachment bone is gone.
+        dmGui::HNode bone = bones[i].m_Node;
+        dmGui::HNode child = dmGui::GetFirstChildNode(scene, bone);
+        while (child != dmGui::INVALID_HANDLE)
+        {
+            dmGui::HNode next = dmGui::GetNextNode(scene, child);
+            dmGui::SetNodeParent(scene, child, node->m_GuiNode, true);
+            child = next;
+        }
+        dmGui::DeleteNode(scene, bone);
+    }
+}
+
+static bool RebindBones(InternalGuiNode* node)
+{
+    spine::Array<spine::Bone*>& bones = node->m_SkeletonInstance->getBones();
+    dmHashTable64<spine::Bone*> remaining;
+    uint32_t count = (uint32_t)bones.size();
+    remaining.SetCapacity(count, count);
+    for (uint32_t i = 0; i < count; ++i)
+        remaining.Put(dmHashString64(bones[i]->getData().getName().buffer()), bones[i]);
+
+    // Keep GUI sibling order for clone_tree even if the new skeleton changed
+    // bone order. Release missing nodes before allocating any new ones.
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < node->m_Bones.Size(); ++i)
+    {
+        BoneBinding binding = node->m_Bones[i];
+        spine::Bone** bone = remaining.Get(binding.m_Name);
+        if (!bone)
+        {
+            RemoveBones(node, &binding, 1);
+            continue;
+        }
+        binding.m_Bone = *bone;
+        node->m_Bones[kept++] = binding;
+        UpdateTransform(node->m_GuiScene, binding.m_Node, binding.m_Bone);
+        remaining.Erase(binding.m_Name);
+    }
+    node->m_Bones.SetSize(kept);
+    for (uint32_t i = 0; i < count && !remaining.Empty(); ++i)
+    {
+        if (remaining.Get(dmHashString64(bones[i]->getData().getName().buffer())) && !AddBone(node, bones[i]))
             return false;
     }
     return true;
@@ -859,8 +870,6 @@ static bool CreateBones(InternalGuiNode* node, dmGui::HScene scene, dmGui::HNode
 
 static bool CreateBones(InternalGuiNode* node)
 {
-    DeleteBones(node);
-
     if (node->m_Id == 0)
     {
         // If we don't have an id, we have no way of getting the bones by name anyways
@@ -869,107 +878,58 @@ static bool CreateBones(InternalGuiNode* node)
         return true;
     }
 
-    uint32_t num_bones = (uint32_t)node->m_SkeletonInstance->bonesCount;
-    if (node->m_BonesNodes.Capacity() < num_bones)
-    {
-        node->m_BonesNodes.SetCapacity(num_bones);
-        node->m_BonesIds.SetCapacity(num_bones);
-        node->m_BonesNames.SetCapacity(num_bones);
+    uint32_t num_bones = (uint32_t)node->m_SkeletonInstance->getBones().size();
+    if (node->m_Bones.Capacity() < num_bones)
         node->m_Bones.SetCapacity(num_bones);
-    }
 
-    return CreateBones(node, node->m_GuiScene, node->m_GuiNode, node->m_SkeletonInstance->root);
+    if (!node->m_Bones.Empty())
+        return RebindBones(node);
+    return CreateBones(node, node->m_SkeletonInstance->getRootBone());
 }
 
 static void UpdateBones(InternalGuiNode* node)
 {
     dmGui::HScene scene = node->m_GuiScene;
-    uint32_t num_bones = node->m_BonesNodes.Size();
+    uint32_t num_bones = node->m_Bones.Size();
 
     DM_PROPERTY_ADD_U32(rmtp_SpineBones, num_bones);
     for (uint32_t i = 0; i < num_bones; ++i)
     {
-        dmGui::HNode gui_bone = node->m_BonesNodes[i];
-        spBone* bone = node->m_Bones[i];
-        UpdateTransform(scene, gui_bone, bone);
+        const BoneBinding& binding = node->m_Bones[i];
+        UpdateTransform(scene, binding.m_Node, binding.m_Bone);
     }
 }
 
-static void FindGuiBones(InternalGuiNode* node, dmGui::HScene scene, dmGui::HNode hnode)
+static void FindClonedBones(InternalGuiNode* node)
 {
-    // We assume the order is the same as when we created them in the original spine node
-    node->m_BonesNodes.Push(hnode);
+    if (!node->m_FindBones)
+        return;
+    node->m_FindBones = 0;
 
-    dmGui::HNode child = dmGui::GetFirstChildNode(scene, hnode);
-
-    while (child != dmGui::INVALID_HANDLE)
-    {
-        if (dmGui::GetNodeIsBone(scene, child)) // We cannot have bones as a child of another node type
-        {
-            FindGuiBones(node, scene, child);
-        }
-
-        child = dmGui::GetNextNode(scene, child);
-    }
-}
-
-static void FindSpineBones(InternalGuiNode* node, spBone* bone)
-{
-    // We add them in the same order as they were created
-    node->m_Bones.Push(bone);
-
-    int count = bone->childrenCount;
-    for (int i = 0; i < count; ++i)
-    {
-        spBone* child_bone = bone->children[i];
-        FindSpineBones(node, child_bone);
-    }
-}
-
-static void FindBones(InternalGuiNode* node)
-{
-    dmGui::HNode child = GetFirstChildNode(node->m_GuiScene, node->m_GuiNode);
-    while (child != dmGui::INVALID_HANDLE)
+    // AddBone puts every bone directly under the Spine node. clone_tree
+    // preserves their sibling order, while a shallow clone has no children.
+    uint32_t found = 0;
+    dmGui::HNode child = dmGui::GetFirstChildNode(node->m_GuiScene, node->m_GuiNode);
+    while (child != dmGui::INVALID_HANDLE && found < node->m_Bones.Size())
     {
         if (dmGui::GetNodeIsBone(node->m_GuiScene, child))
-        {
-            FindGuiBones(node, node->m_GuiScene, child);
-            // we don't break here, as we currently keep all bones as children directly under the spine node
-        }
+            node->m_Bones[found++].m_Node = child;
         child = dmGui::GetNextNode(node->m_GuiScene, child);
     }
-
-    FindSpineBones(node, node->m_SkeletonInstance->root);
+    node->m_Bones.SetSize(found);
 }
 
 static void DestroySpineState(InternalGuiNode* node)
 {
-    if (node->m_AnimationStateInstance)
-        spAnimationState_dispose(node->m_AnimationStateInstance);
-    node->m_AnimationStateInstance = 0;
-    if (node->m_SkeletonInstance)
-        spSkeleton_dispose(node->m_SkeletonInstance);
-    node->m_SkeletonInstance = 0;
-    ReleaseSkin(&node->m_Skin);
-}
-
-static void DestroyNode(InternalGuiNode* node)
-{
-    DeleteBones(node);
-
     // Clean up all track callbacks
     for (int32_t i = 0; i < node->m_AnimationTracks.Size(); i++)
     {
-        ClearTrackCallback(node, &node->m_AnimationTracks[i]);
+        node->m_Callbacks.Release(node->m_AnimationTracks[i].m_CallbackInfo);
     }
-    assert(node->m_CallbackInvocationDepth == 0);
-    DestroyDeferredCallbacks(node);
-    node->m_AnimationTracks.SetCapacity(0);
-    node->m_DeferredCallbacks.SetCapacity(0);
+    node->m_AnimationTracks.SetSize(0);
 
-    DestroySpineState(node);
-
-    //delete node; // don't delete it. It's already been registered with the comp_gui and we need to wait for the GuiDestroy
+    node->ReleaseInstance();
+    node->m_SpineScene = 0;
 }
 
 static void* GuiCreate(const dmGameSystem::CompGuiNodeContext* ctx, void* context, dmGui::HScene scene, dmGui::HNode node, uint32_t custom_type)
@@ -986,72 +946,71 @@ static void* GuiCreate(const dmGameSystem::CompGuiNodeContext* ctx, void* contex
 static void GuiDestroy(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameSystem::CustomNodeCtx* nodectx)
 {
     InternalGuiNode* node = (InternalGuiNode*)nodectx->m_NodeData;
-
-    // Clean up all track callbacks
-    for (int32_t i = 0; i < node->m_AnimationTracks.Size(); i++)
-    {
-        ClearTrackCallback(node, &node->m_AnimationTracks[i]);
-    }
-    assert(node->m_CallbackInvocationDepth == 0);
-    DestroyDeferredCallbacks(node);
-
+    // The GUI system owns the child nodes during final destruction.
+    FindClonedBones(node);
+    DetachBoneTargets(node->m_GuiScene, node->m_Bones.Begin(), node->m_Bones.Size());
     DestroySpineState(node);
     delete node;
     dmSpine::GuiSpineSceneRelease(nodectx->m_Scene);
     dmSpine::GuiSpineUnregisterNode(nodectx->m_Scene, nodectx->m_Node);
 }
 
-static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones)
+static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNode* node, bool create_bones, bool reload)
 {
-    // Layout changes also reuse the node, so release its previous state here.
-    if (node->m_FindBones)
+    SpineSceneData* scene_data = RetainSceneData(resource);
+    if (!scene_data)
     {
-        node->m_FindBones = 0;
-        FindBones(node);
+        dmLogError("%s: Spine scene has no data", __FUNCTION__);
+        return false;
     }
-    DeleteBones(node);
+
+    // Scene swaps, cloned nodes, reloads and layout changes all reuse this node.
+    // Discover cloned children before replacing the old skeleton.
+    FindClonedBones(node);
+    if (!reload)
+    {
+        RemoveBones(node, node->m_Bones.Begin(), node->m_Bones.Size());
+        node->m_Bones.SetSize(0);
+        node->m_IKTargets.SetSize(0);
+    }
     DestroySpineState(node);
-    for (uint32_t i = 0; i < node->m_AnimationTracks.Size(); ++i)
-    {
-        ClearTrackCallback(node, &node->m_AnimationTracks[i]);
-    }
-    node->m_AnimationTracks.SetSize(0);
-    node->m_IKTargets.SetSize(0);
-    node->m_IKTargetPositions.SetSize(0);
 
     node->m_SpinePath    = path;
     node->m_SpineScene   = resource;
+    node->m_SceneData    = scene_data;
 
-    node->m_SkeletonInstance = spSkeleton_create(node->m_SpineScene->m_Skeleton);
+    node->m_SkeletonInstance = new spine::Skeleton(*node->m_SceneData->m_Skeleton);
     if (!node->m_SkeletonInstance)
     {
         dmLogError("%s: Failed to create skeleton instance", __FUNCTION__);
-        DestroyNode(node);
+        DestroySpineState(node);
         return false;
     }
 
-    SetSkin(node->m_SpineScene, node->m_SkeletonInstance, &node->m_Skin, 0, 0, 0);
+    SetSkin(node, 0, 0, 0);
 
-    node->m_AnimationStateInstance = spAnimationState_create(node->m_SpineScene->m_AnimationStateData);
+    node->m_AnimationStateInstance = new spine::AnimationState(*node->m_SceneData->m_AnimationStateData);
     if (!node->m_AnimationStateInstance)
     {
         dmLogError("%s: Failed to create animation state instance", __FUNCTION__);
-        DestroyNode(node);
+        DestroySpineState(node);
         return false;
     }
 
-    node->m_AnimationStateInstance->userData = node;
-    node->m_AnimationStateInstance->listener = SpineEventListener;
+    // Reload restores the visible pose before enabling notifications.
+    if (!reload)
+        node->m_AnimationStateInstance->setListener(SpineEventListener, node);
 
     // Initialize animation tracks array
-    node->m_AnimationTracks.SetCapacity(8); // Start with capacity for 8 tracks
+    if (node->m_AnimationTracks.Capacity() < 8)
+        node->m_AnimationTracks.SetCapacity(8);
 
-    spSkeleton_setToSetupPose(node->m_SkeletonInstance);
-    spSkeleton_updateWorldTransform(node->m_SkeletonInstance, SP_PHYSICS_NONE);
+    node->m_SkeletonInstance->setupPose();
+    node->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
 
     node->m_Transform = dmVMath::Matrix4::identity();
 
-    dmGui::SetNodeTexture(node->m_GuiScene, node->m_GuiNode, dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, (dmGui::HTextureSource)node->m_SpineScene->m_TextureSet);
+    dmGui::SetNodeTexture(node->m_GuiScene, node->m_GuiNode, dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, (dmGui::HTextureSource)node->m_SceneData->m_TextureSet);
 
     if (create_bones)
     {
@@ -1060,6 +1019,39 @@ static bool SetupNode(dmhash_t path, SpineSceneResource* resource, InternalGuiNo
 
     return true;
 
+}
+
+bool ReloadSceneResource(dmGui::HScene scene, dmGui::HNode hnode, SpineSceneResource* resource)
+{
+    InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
+    if (!node || !resource || node->m_SpineScene != resource)
+        return false;
+
+    if (node->m_SceneData == resource->m_Data)
+        return true;
+
+    const dmhash_t path = node->m_SpinePath;
+    dmArray<dmhash_t> skin_ids;
+    CaptureSkinIds(node->m_Skin, skin_ids);
+    // A pending lookup says the source had bones. Only clone_tree copied them.
+    FindClonedBones(node);
+    bool create_bones = !node->m_Bones.Empty();
+    TrackReload<GuiSpineAnimationTrack> tracks(*node, node->m_AnimationTracks, node->m_Callbacks);
+    if (!SetupNode(path, resource, node, create_bones, true))
+        return false;
+
+    dmhash_t missing;
+    if (!SetSkin(node, skin_ids.Begin(), skin_ids.Size(), &missing))
+        dmLogWarning("Spine skin '%s' no longer exists after scene reload", dmHashReverseSafe64(missing));
+
+    tracks.Restore(SpineEventListener, node, [&]() {
+        node->m_AnimationStateInstance->apply(*node->m_SkeletonInstance);
+    });
+    RebindIKTargets(node, node->m_IKTargets);
+    ApplyIKTargets(node);
+    node->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
+    UpdateBones(node);
+    return true;
 }
 
 static void* GuiClone(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameSystem::CustomNodeCtx* nodectx)
@@ -1074,33 +1066,25 @@ static void* GuiClone(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameS
 
     // We don't get a GuiSetNodeDesc call when cloning, as we should already have the data we need in the node itself
     dst->m_Id = src->m_Id;
+    dst->m_IsClone = 1;
     dst->m_AdjustMode = src->m_AdjustMode;
 
-    // Setup the spine structures
-    // We don't create bones, as we may be part of a gui.clone_tree, which does the entire subtree, and returns a list of nodes to the user
-    // As such, we need to retrieve the child nodes at a later step
-    // But, since the cloned nodes doesn't have any id's, we can't fetch them via id
-    // So, we instead create specific gui node type for the bones, and let them register themselves to this cloned node
     if (SetupNode(src->m_SpinePath, src->m_SpineScene, dst, false))
+        CloneSkin(src, dst);
+
+    // A clone may itself be cloned before its first update. Resolve the
+    // source now, then wait for clone_tree to finish copying the children.
+    FindClonedBones(src);
+    dst->m_FindBones = !src->m_Bones.Empty();
+    dst->m_Bones.SetCapacity(src->m_Bones.Size());
+    for (uint32_t i = 0; i < src->m_Bones.Size(); ++i)
     {
-        CloneSkin(src->m_SkeletonInstance, &src->m_Skin, dst->m_SkeletonInstance, &dst->m_Skin);
+        // Reload can leave GUI siblings in a different order than the skeleton.
+        BoneBinding binding = src->m_Bones[i];
+        binding.m_Node = dmGui::INVALID_HANDLE;
+        binding.m_Bone = dst->m_SkeletonInstance->getBones()[binding.m_Bone->getData().getIndex()];
+        dst->m_Bones.Push(binding);
     }
-    // Only attempt to find bones on the cloned node if the source node had bones.
-    // Avoids unnecessary scanning and array growth when the original had no bones created.
-    dst->m_FindBones = src->m_BonesNodes.Size() > 0 ? 1 : 0;
-
-    uint32_t num_bones = src->m_BonesNodes.Size();
-    dst->m_BonesNodes.SetCapacity(num_bones);
-    dst->m_BonesIds.SetCapacity(num_bones);
-    dst->m_BonesNames.SetCapacity(num_bones);
-    dst->m_Bones.SetCapacity(num_bones);
-
-    // Since we cannot get the id's from the gui nodes, we need to copy the data now
-    dst->m_BonesIds.SetSize(num_bones);
-    memcpy(dst->m_BonesIds.Begin(), src->m_BonesIds.Begin(), sizeof(dmhash_t) * num_bones);
-    dst->m_BonesNames.SetSize(num_bones);
-    memcpy(dst->m_BonesNames.Begin(), src->m_BonesNames.Begin(), sizeof(dmhash_t) * num_bones);
-
 
     // Copy transform
     dst->m_Transform    = src->m_Transform;
@@ -1120,26 +1104,27 @@ static void* GuiClone(const dmGameSystem::CompGuiNodeContext* ctx, const dmGameS
             dstTrack.m_AnimationId = srcTrack.m_AnimationId;
             dstTrack.m_Playback = srcTrack.m_Playback;
             dstTrack.m_CallbackInfo = nullptr; // Don't copy callbacks
-            dstTrack.m_CallbackId = 0;
+            dstTrack.m_QueuedEntry = 0;
             dstTrack.m_AnimationInstance = nullptr;
 
             if (srcTrack.m_AnimationId && srcTrack.m_AnimationInstance)
             {
                 uint32_t index = FindAnimationIndex(dst, srcTrack.m_AnimationId);
-                if (index != INVALID_ANIMATION_INDEX && index < dst->m_SpineScene->m_Skeleton->animationsCount)
+                spine::Array<spine::Animation*>& animations = dst->m_SceneData->m_Skeleton->getAnimations();
+                if (index != INVALID_ANIMATION_INDEX && index < animations.size())
                 {
-                    spAnimation* animation = dst->m_SpineScene->m_Skeleton->animations[index];
+                    spine::Animation* animation = animations[index];
                     if (animation)
                     {
                         int loop = IsLooping(srcTrack.m_Playback);
-                        dstTrack.m_AnimationInstance = spAnimationState_setAnimation(dst->m_AnimationStateInstance, i, animation, loop);
+                        dstTrack.m_AnimationInstance = &dst->m_AnimationStateInstance->setAnimation(i, *animation, loop != 0);
 
                         // Copy the state of the animation
                         if (dstTrack.m_AnimationInstance)
                         {
-                            dstTrack.m_AnimationInstance->trackTime = srcTrack.m_AnimationInstance->trackTime;
-                            dstTrack.m_AnimationInstance->reverse = srcTrack.m_AnimationInstance->reverse;
-                            dstTrack.m_AnimationInstance->timeScale = srcTrack.m_AnimationInstance->timeScale;
+                            dstTrack.m_AnimationInstance->setTrackTime(srcTrack.m_AnimationInstance->getTrackTime());
+                            dstTrack.m_AnimationInstance->setReverse(srcTrack.m_AnimationInstance->getReverse());
+                            dstTrack.m_AnimationInstance->setTimeScale(srcTrack.m_AnimationInstance->getTimeScale());
                         }
                     }
                 }
@@ -1180,7 +1165,7 @@ static void GuiSetNodeDesc(const dmGameSystem::CompGuiNodeContext* ctx, const dm
         return;
 
     if (skin_id) {
-        SetSkin(node->m_SpineScene, node->m_SkeletonInstance, &node->m_Skin, &skin_id, 1, 0);
+        SetSkin(node, &skin_id, 1, 0);
     }
 
     if (default_animation_id) {
@@ -1191,6 +1176,15 @@ static void GuiSetNodeDesc(const dmGameSystem::CompGuiNodeContext* ctx, const dm
 static void GuiGetVertices(const dmGameSystem::CustomNodeCtx* nodectx, uint32_t decl_size, dmBuffer::StreamDeclaration* decl, uint32_t struct_size, dmArray<uint8_t>& vertices)
 {
     InternalGuiNode* node = (InternalGuiNode*) nodectx->m_NodeData;
+
+    if (node->m_SpineScene && node->m_SceneData != node->m_SpineScene->m_Data &&
+        !ReloadSceneResource(nodectx->m_Scene, nodectx->m_Node, node->m_SpineScene))
+    {
+        return;
+    }
+
+    if (!node->m_SkeletonInstance)
+        return;
 
     if (sizeof(dmSpine::GuiSpineVertex) != struct_size)
     {
@@ -1205,46 +1199,37 @@ static void GuiGetVertices(const dmGameSystem::CustomNodeCtx* nodectx, uint32_t 
     // We currently know it's xyz-uv-rgba
     dmArray<dmSpine::GuiSpineVertex>* vbdata = (dmArray<dmSpine::GuiSpineVertex>*)&vertices;
 
-    uint32_t num_vertices = dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, type_context->m_SkeletonClipper, node->m_Transform, dmVMath::Vector4(1.0f), 0);
-    (void)num_vertices;
+    dmSpine::GenerateVertexData(*vbdata, node->m_SkeletonInstance, &type_context->m_Geometry, node->m_Transform, dmVMath::Vector4(1.0f));
 }
 
 // IK functions for GUI spine nodes
 static void ApplyIKTargets(InternalGuiNode* node)
 {
-    // Apply node-based targets (following GUI nodes)
-    uint32_t count = node->m_IKTargets.Size();
-    for (uint32_t i = 0; i < count; ++i)
+    for (uint32_t i = 0; i < node->m_IKTargets.Size(); ++i)
     {
         const GuiIKTarget& target = node->m_IKTargets[i];
-        if (target.m_Constraint && target.m_TargetNode != dmGui::INVALID_HANDLE)
+        if (target.m_TargetNode == dmGui::INVALID_HANDLE)
+            target.m_Constraint->getTarget().getPose().setPosition(target.m_Position.getX(), target.m_Position.getY());
+        else
         {
-            // TODO: Convert target node space into IK space
-            dmVMath::Vector4 target_pos = dmGui::GetNodeProperty(node->m_GuiScene, target.m_TargetNode, dmGui::PROPERTY_POSITION);
-            target.m_Constraint->target->x = target_pos.getX();
-            target.m_Constraint->target->y = target_pos.getY();
+            dmVMath::Vector4 pos = dmGui::GetNodeProperty(node->m_GuiScene, target.m_TargetNode, dmGui::PROPERTY_POSITION);
+            target.m_Constraint->getTarget().getPose().setPosition(pos.getX(), pos.getY());
         }
     }
-
-    // Apply position-based targets (fixed positions)
-    count = node->m_IKTargetPositions.Size();
-    for (uint32_t i = 0; i < count; ++i)
-    {
-        const GuiIKTarget& target = node->m_IKTargetPositions[i];
-        if (target.m_Constraint)
-        {
-            // TODO: Convert target node space into IK space
-            target.m_Constraint->target->x = target.m_Position.getX();
-            target.m_Constraint->target->y = target.m_Position.getY();
-        }
-    }
-    // Clear the position-based targets after applying them (they're one-shot)
-    node->m_IKTargetPositions.SetSize(0);
 }
 
 static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
 {
     InternalGuiNode* node = (InternalGuiNode*)(nodectx->m_NodeData);
+
+    if (node->m_SpineScene && node->m_SceneData != node->m_SpineScene->m_Data &&
+        !ReloadSceneResource(nodectx->m_Scene, nodectx->m_Node, node->m_SpineScene))
+    {
+        return;
+    }
+
+    if (!node->m_SkeletonInstance)
+        return;
 
 // Temp fix begin!
     // since the comp_gui.cpp call dmGui::SetNodeTexture() with a null texture, we set it here again
@@ -1252,15 +1237,11 @@ static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
     if (node->m_FirstUpdate)
     {
         node->m_FirstUpdate = 0;
-        dmGui::SetNodeTexture(node->m_GuiScene, node->m_GuiNode, dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, (dmGui::HTextureSource)node->m_SpineScene->m_TextureSet);
+        dmGui::SetNodeTexture(node->m_GuiScene, node->m_GuiNode, dmGui::NODE_TEXTURE_TYPE_TEXTURE_SET, (dmGui::HTextureSource)node->m_SceneData->m_TextureSet);
     }
 // end temp fix
 
-    if (node->m_FindBones)
-    {
-        node->m_FindBones = 0;
-        FindBones(node);
-    }
+    FindClonedBones(node);
 
     if (!node->m_AnimationStateInstance)
         return;
@@ -1279,18 +1260,25 @@ static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
 
     if (anyTrackPlaying)
     {
-        spAnimationState_update(node->m_AnimationStateInstance, anim_dt);
-        spAnimationState_apply(node->m_AnimationStateInstance, node->m_SkeletonInstance);
-        spSkeleton_update(node->m_SkeletonInstance, anim_dt);
-        spSkeleton_updateWorldTransform(node->m_SkeletonInstance, SP_PHYSICS_UPDATE);
+        UpdatePlayback(*node->m_AnimationStateInstance, anim_dt);
+        node->ApplyAnimationState(node->m_AnimationTracks);
+        if (!node->m_SkeletonInstance)
+            return;
+    }
+
+    // Apply custom IK target poses after animation has written its pose, but
+    // before constraints consume those targets during world-transform update.
+    ApplyIKTargets(node);
+
+    if (anyTrackPlaying)
+    {
+        node->m_SkeletonInstance->update(anim_dt);
+        node->m_SkeletonInstance->updateWorldTransform(spine::Physics_Update);
     }
     else
     {
-        spSkeleton_updateWorldTransform(node->m_SkeletonInstance, SP_PHYSICS_NONE);
+        node->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
     }
-
-    // Apply IK targets
-    ApplyIKTargets(node);
 
     DM_PROPERTY_ADD_U32(rmtp_SpineGuiNodes, 1);
     UpdateBones(node);
@@ -1299,8 +1287,6 @@ static void GuiUpdate(const dmGameSystem::CustomNodeCtx* nodectx, float dt)
 static dmGameObject::Result GuiNodeTypeSpineCreate(const dmGameSystem::CompGuiNodeTypeCtx* ctx, dmGameSystem::CompGuiNodeType* type)
 {
     GuiNodeTypeContext* type_context = new GuiNodeTypeContext;
-
-    type_context->m_SkeletonClipper = spSkeletonClipping_create();
 
     dmGameSystem::CompGuiNodeTypeSetContext(type, type_context);
 
@@ -1320,72 +1306,31 @@ static dmGameObject::Result GuiNodeTypeSpineCreate(const dmGameSystem::CompGuiNo
 static dmGameObject::Result GuiNodeTypeSpineDestroy(const dmGameSystem::CompGuiNodeTypeCtx* ctx, dmGameSystem::CompGuiNodeType* type)
 {
     GuiNodeTypeContext* type_context = (GuiNodeTypeContext*)dmGameSystem::CompGuiNodeTypeGetContext(type);
-    spSkeletonClipping_dispose(type_context->m_SkeletonClipper);
 
     delete type_context;
     return dmGameObject::RESULT_OK;
 }
 
-bool SetIKTargetPosition(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_id, Vectormath::Aos::Point3 position)
+static bool SetIKBinding(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_id,
+                         dmGui::HNode target_node, dmVMath::Point3 position)
 {
     InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    if (!node)
+    spine::IkConstraint* constraint = FindIKConstraint(node, constraint_id);
+    if (!constraint)
         return false;
-
-    SpineSceneResource* spine_scene = node->m_SpineScene;
-    if (!spine_scene)
-        return false;
-
-    uint32_t* index = spine_scene->m_IKNameToIndex.Get(constraint_id);
-    if (!index)
-        return false;
-    if (*index > node->m_SkeletonInstance->ikConstraintsCount)
-        return false;
-
-    if (node->m_IKTargetPositions.Full())
-        node->m_IKTargetPositions.OffsetCapacity(2);
-
-    spIkConstraint* constraint = node->m_SkeletonInstance->ikConstraints[*index];
-
-    GuiIKTarget target;
-    target.m_ConstraintHash = constraint_id;
-    target.m_Constraint = constraint;
-    target.m_TargetNode = dmGui::INVALID_HANDLE;
-    target.m_Position = position;
-    node->m_IKTargetPositions.Push(target);
-
+    GuiIKTarget target = {constraint_id, constraint, target_node, position};
+    BindIKTarget(node->m_IKTargets, target);
     return true;
+}
+
+bool SetIKTargetPosition(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_id, Vectormath::Aos::Point3 position)
+{
+    return SetIKBinding(scene, hnode, constraint_id, dmGui::INVALID_HANDLE, position);
 }
 
 bool SetIKTarget(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_id, dmGui::HNode target_node)
 {
-    InternalGuiNode* node = (InternalGuiNode*)dmGui::GetNodeCustomData(scene, hnode);
-    if (!node)
-        return false;
-
-    SpineSceneResource* spine_scene = node->m_SpineScene;
-    if (!spine_scene)
-        return false;
-
-    uint32_t* index = spine_scene->m_IKNameToIndex.Get(constraint_id);
-    if (!index)
-        return false;
-    if (*index > node->m_SkeletonInstance->ikConstraintsCount)
-        return false;
-
-    if (node->m_IKTargets.Full())
-        node->m_IKTargets.OffsetCapacity(2);
-
-    spIkConstraint* constraint = node->m_SkeletonInstance->ikConstraints[*index];
-
-    GuiIKTarget target;
-    target.m_ConstraintHash = constraint_id;
-    target.m_Constraint = constraint;
-    target.m_TargetNode = target_node;
-    target.m_Position = dmVMath::Point3(0, 0, 0);
-    node->m_IKTargets.Push(target);
-
-    return true;
+    return SetIKBinding(scene, hnode, constraint_id, target_node, dmVMath::Point3(0, 0, 0));
 }
 
 bool ResetIKTarget(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_id)
@@ -1394,27 +1339,7 @@ bool ResetIKTarget(dmGui::HScene scene, dmGui::HNode hnode, dmhash_t constraint_
     if (!node)
         return false;
 
-    // Remove the constraint from position-based targets
-    for (uint32_t i = 0; i < node->m_IKTargetPositions.Size(); ++i)
-    {
-        if (constraint_id == node->m_IKTargetPositions[i].m_ConstraintHash)
-        {
-            node->m_IKTargetPositions.EraseSwap(i);
-            return true;
-        }
-    }
-
-    // Remove the constraint from node-based targets
-    for (uint32_t i = 0; i < node->m_IKTargets.Size(); ++i)
-    {
-        if (constraint_id == node->m_IKTargets[i].m_ConstraintHash)
-        {
-            node->m_IKTargets.EraseSwap(i);
-            return true;
-        }
-    }
-
-    return false;
+    return RemoveIKTarget(node->m_IKTargets, constraint_id);
 }
 
 } // namespace

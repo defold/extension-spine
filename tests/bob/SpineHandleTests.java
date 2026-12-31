@@ -12,6 +12,7 @@
 // CONDITIONS OF ANY KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations under the License.
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -26,8 +27,38 @@ import org.codehaus.jackson.map.ObjectMapper;
 
 import com.dynamo.bob.pipeline.Spine;
 
-/** Ownership and error isolation checks against the host's native Spine plugin. */
+/** Preview geometry, ownership and error isolation checks against the host's native Spine plugin. */
 public final class SpineHandleTests {
+    // The editor can switch the same handle between indexed model previews and expanded geometry.
+    private static void checkPreviewGeometry(Path root, byte[] atlas) throws Exception {
+        byte[] skeleton = Files.readAllBytes(root.resolve("corrupted/_assets/cases/00_valid_control/case.skel"));
+        try (var handle = Spine.SPINE_LoadFileFromBuffer(skeleton, "case.skel", atlas, "test.a.texturesetc")) {
+            float[] tint = {0.25f, 0.5f, 1.0f, 0.75f};
+            Spine.SPINE_UpdateVertices(handle, 0, null, tint, 1);
+            int stride = Spine.SPINE_GetVertexSize();
+            int[] indices = Spine.SPINE_GetIndexBuffer(handle);
+            BobAssertions.equal(6, indices.length);
+            Spine.DrawDesc[] draws = Spine.SPINE_GetDrawDescs(handle);
+            BobAssertions.equal(1, draws.length);
+            BobAssertions.equal(0, draws[0].m_IndexStart);
+            BobAssertions.equal(indices.length, draws[0].m_IndexCount);
+            BobAssertions.equal(Math.round(tint[0] * 255), Byte.toUnsignedInt(Spine.SPINE_GetVertexBuffer(handle)[0].r));
+
+            // The native buffer is reused by the next update. Save the original four vertices.
+            ByteBuffer vertices = Spine.SPINE_GetVertexBufferByteBuffer(handle);
+            BobAssertions.equal(4 * stride, vertices.remaining());
+            ByteBuffer indexed = ByteBuffer.allocate(vertices.remaining()).put(vertices).flip();
+            Spine.SPINE_UpdateVertices(handle, 0, null, tint, 0);
+            BobAssertions.equal(0, Spine.SPINE_GetIndexBuffer(handle).length);
+            BobAssertions.equal(0, Spine.SPINE_GetDrawDescs(handle).length);
+            ByteBuffer expanded = Spine.SPINE_GetVertexBufferByteBuffer(handle);
+            BobAssertions.equal(indices.length * stride, expanded.remaining());
+            for (int i = 0; i < indices.length; ++i) {
+                BobAssertions.equal(indexed.slice(indices[i] * stride, stride), expanded.slice(i * stride, stride));
+            }
+        }
+    }
+
     // A later atlas or file-read failure must replace an earlier skeleton error, and successful loads clear it.
     private static void checkLastError(Path root, byte[] data, byte[] atlas) throws Exception {
         try (Spine.SpinePointer handle = Spine.SPINE_LoadFileFromBuffer(new byte[] {0}, "truncated.skel")) {
@@ -161,11 +192,12 @@ public final class SpineHandleTests {
         }
         byte[] data = Files.readAllBytes(root.resolve("data.spinejson"));
         byte[] atlas = Files.readAllBytes(root.resolve("build/default/corrupted/_assets/shared/test.a.texturesetc"));
+        checkPreviewGeometry(root, atlas);
         checkLastError(root, data, atlas);
         checkClose(data);
         checkExceptionalClose(data);
         checkConcurrentErrors(data, atlas);
         checkVertexLayout(data, atlas);
-        System.out.println("Native handle ownership and concurrent diagnostics verified");
+        System.out.println("Preview geometry, native handle ownership and concurrent diagnostics verified");
     }
 }

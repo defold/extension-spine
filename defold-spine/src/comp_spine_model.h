@@ -14,6 +14,7 @@
 #define DM_GAMESYS_COMP_SPINE_MODEL_H
 
 #include <stdint.h>
+#include <common/geometry.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/vmath.h>
@@ -27,13 +28,18 @@
 #include <gamesys/gamesys_ddf.h>
 
 #include "res_spine_model.h"
-#include "spine_skin.h"
+#include "res_spine_scene.h"
+#include "spine_track_bindings.h"
+#include <spine/Property.h>
 
-struct spAnimationState;
-struct spBone;
-struct spSkeleton;
-struct spTrackEntry;
-struct spIkConstraint;
+namespace spine
+{
+    class AnimationState;
+    class Bone;
+    class Skeleton;
+    class TrackEntry;
+    class IkConstraint;
+}
 struct lua_State;
 
 namespace dmSpine
@@ -41,60 +47,55 @@ namespace dmSpine
     const int32_t ALL_TRACKS = -1;
 
     struct SpineAnimationTrack {
-        spTrackEntry*                           m_AnimationInstance;
+        spine::TrackEntry*                      m_AnimationInstance;
+        spine::TrackEntry*                      m_QueuedEntry;
         dmhash_t                                m_AnimationId;
         dmGameObject::Playback                  m_Playback;
         dmMessage::URL                          m_Listener;
         lua_State*                              m_Context;
 
         dmScript::LuaCallbackInfo*              m_CallbackInfo;
-        uint32_t                                m_CallbackId;
     };
 
     struct IKTarget
     {
         dmhash_t                                m_ConstraintHash;
-        spIkConstraint*                         m_Constraint;
-        dmGameObject::HInstance                 m_Target;
+        spine::IkConstraint*                    m_Constraint;
+        dmhash_t                                m_TargetId;
         dmVMath::Point3                         m_Position;
     };
 
     // A pose value written by a script function, kept so that additive animations always add to the same value
     struct ScriptValue
     {
-        uint64_t                                m_PropertyId;   // spPropertyId
-        float*                                  m_Pose;
-        float                                   m_Value[3];
-        uint32_t                                m_Count;        // 3 for RGB, 1 for the rest
+        spine::PropertyId m_PropertyId;
+        float             m_Value[3]; // RGB or a single alpha / translation channel
     };
 
-    struct SpineModelComponent
+    struct SpineModelComponent : SpineSceneInstance
     {
+        dmGameObject::HInstance                 m_Instance;
         dmTransform::Transform                  m_Transform;
         dmVMath::Matrix4                        m_World;
-        dmGameObject::HInstance                 m_Instance;     // After the 16 byte aligned members, to avoid padding
         SpineModelResource*                     m_Resource;
-        spSkeleton*                             m_SkeletonInstance;
-        spAnimationState*                       m_AnimationStateInstance;
         dmArray<dmSpine::SpineAnimationTrack>   m_AnimationTracks;
-        dmArray<dmScript::LuaCallbackInfo*>      m_DeferredCallbacks;
+        TrackCallbacks                          m_Callbacks;
         dmGameSystem::HComponentRenderConstants m_RenderConstants;
         dmRender::HRenderItem                   m_RenderItem;
         dmGameSystem::MaterialResource*         m_Material;
         SpineSceneResource*                     m_SpineScene;
-        dmSpine::WornSkin                       m_Skin;
         /// Node instances corresponding to the bones
         dmArray<dmGameObject::HInstance>        m_BoneInstances;
-        dmArray<dmhash_t>                        m_BoneInstanceIds;
-        dmArray<spBone*>                        m_Bones;                        // We shouldn't really have to have a duplicate array of these
+        dmArray<dmhash_t>                       m_BoneInstanceIds;
+        dmArray<spine::Bone*>                   m_Bones;                        // We shouldn't really have to have a duplicate array of these
         dmHashTable64<uint32_t>                 m_BoneNameToNodeInstanceIndex;  // should really be in the spine_scene
 
         dmArray<dmSpine::IKTarget>              m_IKTargets;
         dmArray<dmSpine::IKTarget>              m_IKTargetPositions;
         dmArray<dmSpine::ScriptValue>           m_ScriptValues;
         uint32_t                                m_MixedHash;
-        uint32_t                                m_CallbackInvocationDepth;
-        uint32_t                                m_DrawnFrameId;         // Last frame a dispatch drew this component (0 = never)
+        ModelGeometry                           m_Geometry;
+        SpineModelBounds                        m_Bounds;
         uint16_t                                m_ComponentIndex;
         uint8_t                                 m_Enabled : 1;
         uint8_t                                 m_DoRender : 1;
@@ -111,8 +112,8 @@ namespace dmSpine
 
     bool CompSpineModelResetConstant(SpineModelComponent* component, dmGameSystemDDF::ResetConstant* message);
 
-    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, float mix, dmhash_t instance_id);
-    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, float mix, Vectormath::Aos::Point3 position);
+    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, dmhash_t instance_id);
+    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, Vectormath::Aos::Point3 position);
     bool CompSpineModelResetIKTarget(SpineModelComponent* component, dmhash_t constraint_id);
 
     bool CompSpineModelAddSkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b);

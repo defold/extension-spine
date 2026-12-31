@@ -1,6 +1,6 @@
 {
  "skeleton": {
-  "spine": "4.2.37",
+  "spine": "4.3",
   "x": 0,
   "y": 0,
   "width": 95,
@@ -25,6 +25,11 @@
    "name": "arm",
    "parent": "root",
    "length": 10
+  },
+  {
+   "name": "partial_arm",
+   "parent": "root",
+   "length": 10
   }
  ],
  "slots": [
@@ -34,13 +39,23 @@
    "attachment": "Squirrel_2"
   }
  ],
- "ik": [
+ "constraints": [
   {
+   "type": "ik",
    "name": "ik",
    "bones": [
     "arm"
    ],
    "target": "ik_target"
+  },
+  {
+   "type": "ik",
+   "name": "partial",
+   "bones": [
+    "partial_arm"
+   ],
+   "target": "ik_target",
+   "mix": 0.25
   }
  ],
  "skins": [
@@ -102,6 +117,30 @@
        "y": 5
       }
      ]
+    }
+   }
+  },
+  "scaled_and_sheared": {
+   "bones": {
+    "offset": {
+     "scaley": [{ "value": 2 }],
+     "shearx": [{ "value": 30 }]
+    },
+    "ik_target": {
+     "scaley": [{ "value": 2 }],
+     "shearx": [{ "value": 30 }]
+    }
+   }
+  },
+  "delayed_axes": {
+   "bones": {
+    "offset": {
+     "scale": [{ "time": 1, "x": 1, "y": 1 }],
+     "shear": [{ "time": 1, "x": 0, "y": 0 }]
+    },
+    "ik_target": {
+     "scaley": [{ "time": 1, "value": 1 }],
+     "shearx": [{ "time": 1, "value": 0 }]
     }
    }
   },

@@ -91,7 +91,7 @@ function gui.set_spine_skin(node, spine_skin) end
 
 ---Add a spine skin on a spine node to another skin on the same node.
 ---This changes the skin for everything using the same spine scene.
----Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
 ---To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
 ---@param node node node having both skins
 ---@param spine_skin_a string|hash spine skin id that recieves other skin
@@ -106,7 +106,7 @@ function gui.add_spine_skin(node, spine_skin_a, spine_skin_b) end
 
 ---Copy a spine skin on a spine node to another skin on the same node.
 ---This changes the skin for everything using the same spine scene.
----Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
 ---To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
 ---@param node node node having both skins
 ---@param spine_skin_a string|hash spine skin id that copies other skin
@@ -121,7 +121,7 @@ function gui.copy_spine_skin(node, spine_skin_a, spine_skin_b) end
 
 ---Clear a spine skin on a spine node of all attachments and constraints
 ---This changes the skin for everything using the same spine scene.
----Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+---Call gui.set_spine_skin again on each affected node to refresh its attachments.
 ---@param node node node having both skins
 ---@param spine_skin string|hash spine skin id
 ---@example

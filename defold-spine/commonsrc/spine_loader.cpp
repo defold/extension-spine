@@ -1,20 +1,29 @@
-
-extern "C" {
-#include <spine/extension.h>
-#include <spine/AttachmentLoader.h>
-#include <spine/Attachment.h>
-#include <spine/SkeletonBinary.h>
-#include <spine/SkeletonJson.h>
-}
+#include <common/spine_loader.h>
 
 #include <limits.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <dmsdk/dlib/hash.h>
 #include <dmsdk/dlib/log.h>
 #include <dmsdk/gamesys/resources/res_textureset.h>
 
-#include <common/spine_loader.h>
+#include <spine/Bone.h>
+#include <spine/BoundingBoxAttachment.h>
+#include <spine/ClippingAttachment.h>
+#include <spine/Extension.h>
+#include <spine/MeshAttachment.h>
+#include <spine/PathAttachment.h>
+#include <spine/PointAttachment.h>
+#include <spine/RegionAttachment.h>
+#include <spine/Sequence.h>
+#include <spine/Skeleton.h>
+#include <spine/SkeletonBinary.h>
+#include <spine/SkeletonData.h>
+#include <spine/SkeletonJson.h>
+#include <spine/Skin.h>
+#include <spine/Slot.h>
 
 #if 0
 #define DEBUGLOG(...) dmLogWarning("DEBUG: " __VA_ARGS__)
@@ -22,430 +31,605 @@ extern "C" {
 #define DEBUGLOG(...)
 #endif
 
-// Heavily borrowing from AtlasAttachmentLoader.c
+namespace dmSpine
+{
+    struct SkeletonStorage
+    {
+        template <typename T>
+        struct Block
+        {
+            unsigned char* m_Data;
+            size_t         m_Remaining;
+            size_t         m_Used;
 
-// These functions are part of the api that the developer must fulfill
-void _spAtlasPage_createTexture(spAtlasPage *self, const char *path) {
-    self->rendererObject = 0; // we're not actually creating a texture here, so we set it to 0
-    self->width = 2048;
-    self->height = 2048;
+            void* Take(size_t size);
+            bool Matches(spine::Array<T*>& objects) const
+            {
+                if (!m_Data)
+                {
+                    return true;
+                }
+
+                if (m_Remaining || objects.size() != m_Used / sizeof(T))
+                {
+                    return false;
+                }
+
+                for (size_t i = 0; i < objects.size(); ++i)
+                {
+                    if ((void*)objects[i] != m_Data + i * sizeof(T))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            bool Contains(const void* ptr) const
+            {
+                return (uintptr_t)ptr - (uintptr_t)m_Data < m_Used;
+            }
+
+        };
+
+        Block<spine::Bone> m_Bones;
+        Block<spine::Slot> m_Slots;
+    };
+
+    // Each array lives exactly as long as its skeleton. Keep them separate:
+    // a combined allocation crosses the large-allocation threshold on macOS
+    // even for Spineboy. Deforms, child arrays and tracks grow independently.
+    template <typename T>
+    void* SkeletonStorage::Block<T>::Take(size_t size)
+    {
+        if (size != sizeof(T) || !m_Remaining)
+        {
+            return 0;
+        }
+
+        // calloc provides the base alignment. sizeof(T) already includes the
+        // padding needed to align every element of an array of T.
+        static_assert(alignof(T) <= alignof(max_align_t), "Spine storage needs an aligned allocator");
+        if (!m_Data)
+        {
+            if (m_Remaining <= SIZE_MAX / sizeof(T))
+            {
+                m_Data = (unsigned char*)calloc(m_Remaining, sizeof(T));
+            }
+
+            if (!m_Data)
+            {
+                m_Remaining = 0;
+                return 0;
+            }
+        }
+
+        unsigned char* ptr = m_Data + m_Used;
+        m_Used += sizeof(T);
+        --m_Remaining;
+        return ptr;
+    }
+
+    // The runtime has one allocator for all scenes and threads. Restrict
+    // packing to the construction of one model, and suppress individual
+    // frees only while that same model is being destroyed.
+    struct SkeletonStorageScope;
+    static thread_local SkeletonStorageScope* g_SkeletonScope = 0;
+
+    struct SkeletonStorageScope
+    {
+        SkeletonStorageScope* m_Previous;
+        SkeletonStorage*      m_Storage;
+        const char*           m_Source;
+
+        explicit SkeletonStorageScope(SkeletonStorage* storage)
+        : m_Previous(g_SkeletonScope), m_Storage(storage), m_Source(0)
+        {
+            g_SkeletonScope = this;
+        }
+
+        ~SkeletonStorageScope()
+        {
+            g_SkeletonScope = m_Previous;
+        }
+
+        // Spine 4.3 tags Bone and Slot new expressions with their source.
+        // Never pack another allocation by size alone. For example, an Array
+        // of 35 pointers is also 280 bytes and may be reallocated later.
+        bool IsSkeletonSource(const char* file)
+        {
+            if (!file)
+            {
+                return false;
+            }
+
+            if (file == m_Source)
+            {
+                return true;
+            }
+
+            const char* name = file;
+            for (const char* p = file; *p; ++p)
+            {
+                if (*p == '/' || *p == '\\')
+                {
+                    name = p + 1;
+                }
+            }
+
+            if (strcmp(name, "Skeleton.cpp") != 0)
+            {
+                return false;
+            }
+
+            m_Source = file;
+            return true;
+        }
+
+    };
+
+    struct ModelExtension : spine::DefaultSpineExtension
+    {
+        void* _calloc(size_t size, const char* file, int line) override
+        {
+            SkeletonStorageScope* scope = g_SkeletonScope;
+            if (scope && scope->m_Storage && (size == sizeof(spine::Bone) || size == sizeof(spine::Slot)) && scope->IsSkeletonSource(file))
+            {
+                // Both types can have the same size. Skeleton constructs the
+                // bones first, followed by the slots. Each has a fixed count.
+                if (void* ptr = scope->m_Storage->m_Bones.Take(size))
+                {
+                    return ptr;
+                }
+
+                if (void* ptr = scope->m_Storage->m_Slots.Take(size))
+                {
+                    return ptr;
+                }
+            }
+
+            return DefaultSpineExtension::_calloc(size, file, line);
+        }
+
+        void _free(void* ptr, const char* file, int line) override
+        {
+            SkeletonStorage* storage = g_SkeletonScope ? g_SkeletonScope->m_Storage : 0;
+            if (storage && (storage->m_Bones.Contains(ptr) || storage->m_Slots.Contains(ptr)))
+            {
+                return;
+            }
+
+            DefaultSpineExtension::_free(ptr, file, line);
+        }
+
+    };
+
+    spine::Skeleton* NewModelSkeleton(spine::SkeletonData& data, SkeletonStorage*& storage)
+    {
+        // Pooling needs one descriptor and one block per nonempty group.
+        // Keep ordinary allocation when the descriptor cancels the savings.
+        const size_t bones = data.getBones().size();
+        const size_t slots = data.getSlots().size();
+        const size_t pooled_allocations = 1 + (bones != 0) + (slots != 0);
+        storage = bones + slots > pooled_allocations ? (SkeletonStorage*)calloc(1, sizeof(SkeletonStorage)) : 0;
+        if (storage)
+        {
+            storage->m_Bones.m_Remaining = bones;
+            storage->m_Slots.m_Remaining = slots;
+        }
+
+        spine::Skeleton* skeleton;
+        {
+            SkeletonStorageScope scope(storage);
+            skeleton = new spine::Skeleton(data);
+        }
+        if (storage && !storage->m_Bones.m_Data && !storage->m_Slots.m_Data)
+        {
+            // The runtime used its ordinary allocator for the entire skeleton.
+            free(storage);
+            storage = 0;
+        }
+        if (storage)
+        {
+            // If allocation sites change in a future runtime, do not keep
+            // storage for anything other than the skeleton-owned objects.
+            if (!storage->m_Bones.Matches(skeleton->getBones()) || !storage->m_Slots.Matches(skeleton->getSlots()))
+            {
+                DeleteSkeleton(skeleton, storage);
+                storage = 0;
+                return new spine::Skeleton(data);
+            }
+        }
+        return skeleton;
+    }
+
+    void DeleteSkeleton(spine::Skeleton* skeleton, SkeletonStorage* storage)
+    {
+        {
+            SkeletonStorageScope scope(storage);
+            delete skeleton; // Run all destructors before returning the blocks.
+        }
+        if (storage)
+        {
+            free(storage->m_Bones.m_Data);
+            free(storage->m_Slots.m_Data);
+            free(storage);
+        }
+    }
 }
 
-void _spAtlasPage_disposeTexture(spAtlasPage *self) {
-    // no need to dispose of anything
+namespace spine
+{
+    SpineExtension* getDefaultExtension()
+    {
+        return new dmSpine::ModelExtension();
+    }
 }
-
-char *_spUtil_readFile(const char *path, int *length) {
-    // We are not reading files through their api
-    return 0;
-}
-
 
 namespace dmSpine
 {
+    static int SignedTextureExtent(float packed_extent, float uv_extent)
+    {
+        if (fabsf(uv_extent) < 1.0e-7f)
+        {
+            return 1;
+        }
+        int extent = (int) roundf(packed_extent / uv_extent);
+        return extent == 0 ? (uv_extent < 0.0f ? -1 : 1) : extent;
+    }
 
-    // static spAtlasRegion* CreateRegionsFromGeometry(dmGameSystem::TextureSetResource* atlas)
-    // {
-    //     dmGameSystemDDF::TextureSet* texture_set_ddf = atlas->m_TextureSet;
-    //     dmGameSystemDDF::TextureSetAnimation* animations = texture_set_ddf->m_Animations.m_Data;
-    //     uint32_t    n_animations = texture_set_ddf->m_Animations.m_Count;
-    //     uint32_t*   frame_indices = texture_set_ddf->m_FrameIndices.m_Data;
-
-    //     spAtlasRegion* regions = new spAtlasRegion[n_animations];
-    //     for (uint32_t i = 0; i < n_animations; ++i)
-    //     {
-    //         const dmGameSystemDDF::TextureSetAnimation* animation_ddf = &animations[i];
-    //         uint32_t frame_index = frame_indices[animation_ddf->m_Start];
-
-    //         uint32_t num_points = geometry->m_Vertices.m_Count / 2;
-
-    //         const float* points = geometry->m_Vertices.m_Data;
-    //         const float* uvs = geometry->m_Uvs.m_Data;
-
-    //         // Depending on the sprite is flipped or not, we loop the vertices forward or backward
-    //         // to respect face winding (and backface culling)
-    //         int flipx = animation_ddf->m_FlipHorizontal ^ component->m_FlipHorizontal;
-    //         int flipy = animation_ddf->m_FlipVertical ^ component->m_FlipVertical;
-    //         int reverse = flipx ^ flipy;
-
-    //         float scaleX = flipx ? -1 : 1;
-    //         float scaleY = flipy ? -1 : 1;
-
-    //         int step = reverse ? -2 : 2;
-    //         points = reverse ? points + num_points*2 - 2 : points;
-    //         uvs = reverse ? uvs + num_points*2 - 2 : uvs;
-
-    //         for (uint32_t vert = 0; vert < num_points; ++vert, ++vertices, points += step, uvs += step)
-    //         {
-    //             float x = points[0] * scaleX; // range -0.5,+0.5
-    //             float y = points[1] * scaleY;
-    //             float u = uvs[0];
-    //             float v = uvs[1];
-
-    //             Vector4 p0 = w * Point3(x, y, 0.0f);
-    //             vertices[0].x = ((float*)&p0)[0];
-    //             vertices[0].y = ((float*)&p0)[1];
-    //             vertices[0].z = ((float*)&p0)[2];
-    //             vertices[0].u = u;
-    //             vertices[0].v = v;
-    //         }
-
-    //         texture_set_ddf->m_Animations[i];
-    //         dmhash_t h = dmHashString64(texture_set_ddf->m_Animations[i].m_Id);
-    //         tile_set->m_AnimationIds.Put(h, i);
-    //     }
-    // }
-
-    static spAtlasRegion* CreateRegionsFromQuads(dmGameSystemDDF::TextureSet* texture_set_ddf)
+    static spine::AtlasRegion* CreateRegionsFromQuads(dmGameSystemDDF::TextureSet* texture_set_ddf)
     {
         const float* tex_coords = (const float*) texture_set_ddf->m_TexCoords.m_Data;
-        uint32_t n_animations = texture_set_ddf->m_Animations.m_Count;
+        uint32_t animation_count = texture_set_ddf->m_Animations.m_Count;
         dmGameSystemDDF::TextureSetAnimation* animations = texture_set_ddf->m_Animations.m_Data;
 
-        spAtlasRegion* regions = new spAtlasRegion[n_animations];
-        for (uint32_t i = 0; i < n_animations; ++i)
+        spine::AtlasRegion* regions = new spine::AtlasRegion[animation_count];
+        for (uint32_t i = 0; i < animation_count; ++i)
         {
-                dmGameSystemDDF::TextureSetAnimation* animation_ddf = &animations[i];
+            dmGameSystemDDF::TextureSetAnimation* animation = &animations[i];
+            uint32_t frame_index = animation->m_Start;
+            const float* tc = &tex_coords[frame_index * 4 * 2];
 
-                DEBUGLOG("region: %d %s", i, animation_ddf->m_Id);
+            // Texture-set quads are either
+            // [(minU,maxV),(minU,minV),(maxU,minV),(maxU,maxV)] or, when
+            // packed rotated, [(minU,maxV),(maxU,maxV),(maxU,minV),(minU,minV)].
+            bool unrotated = tc[1] == tc[7];
+            float min_u;
+            float min_v;
+            float max_u;
+            float max_v;
 
-    // required string id              = 1;
-    // required uint32 width           = 2;
-    // required uint32 height          = 3;
-    // required uint32 start           = 4;
-    // required uint32 end             = 5;
-    // optional uint32 fps             = 6 [default = 30];
-    // optional Playback playback      = 7 [default = PLAYBACK_ONCE_FORWARD];
-    // optional uint32 flip_horizontal = 8 [default = 0];
-    // optional uint32 flip_vertical   = 9 [default = 0];
-    // optional uint32 is_animation    = 10 [default = 0]; // Deprecated
+            spine::AtlasRegion& region = regions[i];
+            if (unrotated)
+            {
+                min_u = tc[0];
+                min_v = tc[1];
+                max_u = tc[4];
+                max_v = tc[5];
 
+                region.setU(min_u);
+                region.setV(max_v);
+                region.setU2(max_u);
+                region.setV2(min_v);
+            }
+            else
+            {
+                min_u = tc[6];
+                min_v = tc[7];
+                max_u = tc[2];
+                max_v = tc[3];
 
-                uint32_t frame_index = animation_ddf->m_Start;
-                const float* tc = &tex_coords[frame_index * 4 * 2];
+                region.setU(max_u);
+                region.setV(min_v);
+                region.setU2(min_u);
+                region.setV2(max_v);
+            }
 
-                DEBUGLOG("  frame_index: %d", frame_index);
-                DEBUGLOG("  tc: %.2f, %.2f,  %.2f, %.2f,  %.2f, %.2f,  %.2f, %.2f,", tc[0], tc[1], tc[2], tc[3], tc[4], tc[5], tc[6], tc[7]);
+            region.setName(animation->m_Id);
+            region.setIndex((int) i);
+            region.setDegrees(unrotated ? 0 : 90);
+            region.setRotate(!unrotated);
+            region.setOffsetX(0.0f);
+            region.setOffsetY(0.0f);
+            region.setOriginalWidth((int) animation->m_Width);
+            region.setOriginalHeight((int) animation->m_Height);
+            region.setPackedWidth(unrotated ? (int) animation->m_Width : (int) animation->m_Height);
+            region.setPackedHeight(unrotated ? (int) animation->m_Height : (int) animation->m_Width);
+            region.setRegionWidth(unrotated ? (int) animation->m_Width : (int) animation->m_Height);
+            region.setRegionHeight(unrotated ? (int) animation->m_Height : (int) animation->m_Width);
+            // SkeletonRenderer batches by texture identity. Regions on a single
+            // texture can share a stable key even when their UVs are rotated.
+            region.setRendererObject(texture_set_ddf->m_PageCount <= 1 ? regions : &region);
 
-                // From comp_sprite.cpp
-                // vertices[0].u = tc[tex_lookup[0] * 2];
-                // vertices[0].v = tc[tex_lookup[0] * 2 + 1];
-                // vertices[1].u = tc[tex_lookup[1] * 2];
-                // vertices[1].v = tc[tex_lookup[1] * 2 + 1];
-                // vertices[2].u = tc[tex_lookup[2] * 2];
-                // vertices[2].v = tc[tex_lookup[2] * 2 + 1];
-                // vertices[3].u = tc[tex_lookup[4] * 2];
-                // vertices[3].v = tc[tex_lookup[4] * 2 + 1];
-
-                // From texture_set_ddf.proto
-                // For unrotated quads, the order is: [(minU,maxV),(minU,minV),(maxU,minV),(maxU,maxV)]
-                // For rotated quads, the order is: [(minU,maxV),(maxU,maxV),(maxU,minV),(minU,minV)]
-                // so we compare the Y from vertex 0 and 3
-                bool unrotated = tc[0 * 2 + 1] == tc[3 * 2 + 1];
-
-                float minU, minV, maxU, maxV;
-
-                // Since this struct is only used as a placeholder to show which values are needed
-                // we only set the ones we care about
-
-                spAtlasRegion* atlasRegion = &regions[i];
-                memset(atlasRegion, 0, sizeof(spAtlasRegion));
-                spTextureRegion* region = SUPER(atlasRegion);
-
-                if (unrotated)
-                {
-                    // E.g. tc: 0.00, 0.71,  0.00, 1.00,  0.27, 1.00,  0.27, 0.71,
-                    //          (minU, minV),(minU, maxV),(maxU,maxV),(maxU,minV)
-                    minU = tc[0 * 2 + 0];
-                    minV = tc[0 * 2 + 1];
-                    maxU = tc[2 * 2 + 0];
-                    maxV = tc[2 * 2 + 1];
-
-                    region->u   = minU;
-                    region->v   = maxV;
-                    region->u2  = maxU;
-                    region->v2  = minV;
-                }
-                else
-                {
-                    // E.g. tc: 0.78, 0.73,  0.84, 0.73,  0.84, 0.64,  0.78, 0.64
-                    // tc: (minU, maxV), (maxU, maxV), (maxU, minV), (minU, minV)
-                    minU = tc[3 * 2 + 0];
-                    minV = tc[3 * 2 + 1];
-                    maxU = tc[1 * 2 + 0];
-                    maxV = tc[1 * 2 + 1];
-
-                    region->u   = maxU;
-                    region->v   = minV;
-                    region->u2  = minU;
-                    region->v2  = maxV;
-                }
-
-                DEBUGLOG("  minU/V: %.2f, %.2f  maxU/V: %.2f, %.2f", minU, minV, maxU, maxV);
-
-                region->degrees = unrotated ? 0 : 90; // The uv's are already rotated
-
-                DEBUGLOG("  degrees: %d", region->degrees);
-
-                // We don't support packing yet
-                region->offsetX = 0;
-                region->offsetY = 0;
-                region->width = region->originalWidth = animation_ddf->m_Width;
-                region->height = region->originalHeight = animation_ddf->m_Height;
+            DEBUGLOG("region %u '%s': uv=(%.3f, %.3f)-(%.3f, %.3f), rotated=%d",
+                     i, animation->m_Id, region.getU(), region.getV(), region.getU2(), region.getV2(), !unrotated);
         }
-
         return regions;
     }
 
-
-    // Create an array or regions given the atlas. Maps 1:1 with the animation count
-    spAtlasRegion* CreateRegions(dmGameSystemDDF::TextureSet* texture_set_ddf)
+    spine::AtlasRegion* CreateRegions(dmGameSystemDDF::TextureSet* texture_set_ddf)
     {
+        if (!texture_set_ddf)
+        {
+            return 0;
+        }
         return CreateRegionsFromQuads(texture_set_ddf);
     }
 
-    static spAtlasRegion* FindAtlasRegion(dmHashTable64<uint32_t>* name_to_index, spAtlasRegion* regions, const char* name)
+    DefoldAtlasAttachmentLoader::DefoldAtlasAttachmentLoader(dmGameSystemDDF::TextureSet* texture_set_ddf,
+                                                               spine::AtlasRegion* regions)
+    : m_Regions(0)
+    , m_NameToIndex(0)
+    , m_Pages(0)
+    , m_PageCount(0)
+    , m_DefaultRegion(0)
+    , m_DefaultPage(0)
+    , m_Error()
     {
-        dmhash_t name_hash = dmHashString64(name);
-        uint32_t* anim_index = name_to_index->Get(name_hash);
-        if (!anim_index)
-            return 0;
-        return &regions[*anim_index];
+        Initialize(texture_set_ddf, regions);
     }
 
-    static bool loadSequence(dmHashTable64<uint32_t>* name_to_index, spAtlasRegion* atlasRegions, const char *basePath, spSequence *sequence, spAtlasRegion* default_region) {
-        bool is_atlas_available = name_to_index != 0;
+    DefoldAtlasAttachmentLoader::DefoldAtlasAttachmentLoader()
+    : m_Regions(0)
+    , m_NameToIndex(0)
+    , m_Pages(0)
+    , m_PageCount(0)
+    , m_DefaultRegion(0)
+    , m_DefaultPage(0)
+    , m_Error()
+    {
+        Initialize(0, 0);
+    }
 
-        // The C runtime seems a bit broken,
-        // and doesn't account for number of digits required regions->size
-        // So, instead, we simply add some extra room for X digits
-        uint32_t region_digits = 8;
-        spTextureRegionArray *regions = sequence->regions;
-        char *path = (char*)MALLOC(char, strlen(basePath) + sequence->digits + region_digits + 1);
-        path[0] = 0;
-        int i;
-        for (i = 0; i < regions->size; i++) {
-            spSequence_getPath(sequence, basePath, i, path);
-            regions->items[i] = is_atlas_available ? SUPER(FindAtlasRegion(name_to_index, atlasRegions, path)) : SUPER(default_region);
-            if (!regions->items[i]) {
-                FREE(path);
-                return false;
-            }
-            regions->items[i]->rendererObject = regions->items[i];
+    DefoldAtlasAttachmentLoader::~DefoldAtlasAttachmentLoader()
+    {
+        delete m_NameToIndex;
+        for (uint32_t i = 0; i < m_PageCount; ++i)
+        {
+            delete m_Pages[i];
         }
-        FREE(path);
-        return true;
+        delete[] m_Pages;
+        delete m_DefaultRegion;
+        delete m_DefaultPage;
     }
 
-    static spAttachment* spDefoldAtlasAttachmentLoader_createAttachment(spAttachmentLoader* loader, spSkin* skin, spAttachmentType type,
-        const char* name, const char* path, spSequence *sequence)
+    void DefoldAtlasAttachmentLoader::Initialize(dmGameSystemDDF::TextureSet* texture_set_ddf,
+                                                  spine::AtlasRegion* regions)
     {
-        spDefoldAtlasAttachmentLoader* self = SUB_CAST(spDefoldAtlasAttachmentLoader, loader);
-        bool is_atlas_available = self->name_to_index != 0;
+        m_Regions = regions;
 
-        switch (type) {
-            case SP_ATTACHMENT_REGION: {
-                spRegionAttachment* attachment = spRegionAttachment_create(name);
-                if (sequence) {
-                    if (!loadSequence(self->name_to_index, self->regions, path, sequence, self->default_region)) {
-                        spAttachment_dispose(SUPER(attachment));
-                        _spAttachmentLoader_setError(loader, "Couldn't load sequence for region attachment: ", path);
-                        return 0;
-                    }
-                } else {
-                    spAtlasRegion* region;
-                    if (is_atlas_available)
-                    {
-                        region = FindAtlasRegion(self->name_to_index, self->regions, path);
-                        if (!region) {
-                            spAttachment_dispose(SUPER(attachment));
-                            _spAttachmentLoader_setError(loader, "Region not found: ", path);
-                            return 0;
-                        }
-                    } else {
-                        region = self->default_region;
-                    }
-                    attachment->rendererObject = is_atlas_available ? region : 0;
-                    attachment->region = SUPER(region);
-                    spRegionAttachment_updateRegion(attachment);
+        m_DefaultPage = new spine::AtlasPage("defold-empty-atlas");
+        m_DefaultPage->width = 1;
+        m_DefaultPage->height = 1;
+        m_DefaultRegion = new spine::AtlasRegion();
+        m_DefaultRegion->setPage(m_DefaultPage);
+        m_DefaultRegion->setU2(1.0f);
+        m_DefaultRegion->setV2(1.0f);
+        m_DefaultRegion->setOriginalWidth(1);
+        m_DefaultRegion->setOriginalHeight(1);
+        m_DefaultRegion->setPackedWidth(1);
+        m_DefaultRegion->setPackedHeight(1);
+        m_DefaultRegion->setRegionWidth(1);
+        m_DefaultRegion->setRegionHeight(1);
+
+        if (!texture_set_ddf || !regions)
+        {
+            return;
+        }
+
+        uint32_t animation_count = texture_set_ddf->m_Animations.m_Count;
+        m_NameToIndex = new dmHashTable64<uint32_t>();
+        m_NameToIndex->SetCapacity(animation_count / 2 + 1, animation_count);
+        m_PageCount = animation_count;
+        m_Pages = new spine::AtlasPage*[animation_count];
+
+        for (uint32_t i = 0; i < animation_count; ++i)
+        {
+            dmGameSystemDDF::TextureSetAnimation& animation = texture_set_ddf->m_Animations[i];
+            dmhash_t name_hash = dmHashString64(animation.m_Id);
+            m_NameToIndex->Put(name_hash, i);
+
+            spine::AtlasRegion& region = regions[i];
+            spine::AtlasPage* page = new spine::AtlasPage(animation.m_Id);
+            if (region.getDegrees() == 90)
+            {
+                page->width = SignedTextureExtent((float) animation.m_Height, region.getU2() - region.getU());
+                page->height = SignedTextureExtent((float) animation.m_Width, region.getV2() - region.getV());
+            }
+            else
+            {
+                page->width = SignedTextureExtent((float) animation.m_Width, region.getU2() - region.getU());
+                page->height = SignedTextureExtent((float) animation.m_Height, region.getV2() - region.getV());
+            }
+            region.setPage(page);
+            m_Pages[i] = page;
+        }
+    }
+
+    spine::AtlasRegion* DefoldAtlasAttachmentLoader::FindRegion(const spine::String& name) const
+    {
+        if (!m_NameToIndex || name.isEmpty())
+        {
+            return 0;
+        }
+        uint32_t* animation_index = m_NameToIndex->Get(dmHashString64(name.buffer()));
+        return animation_index ? &m_Regions[*animation_index] : 0;
+    }
+
+    void DefoldAtlasAttachmentLoader::RecordMissingRegion(const spine::String& path)
+    {
+        if (m_Error.isEmpty())
+        {
+            m_Error = "Region not found: ";
+            if (!path.isEmpty())
+            {
+                m_Error.append(path);
+            }
+        }
+    }
+
+    void DefoldAtlasAttachmentLoader::PopulateSequence(const spine::String& base_path, spine::Sequence& sequence)
+    {
+        spine::Array<spine::TextureRegion*>& sequence_regions = sequence.getRegions();
+        for (size_t i = 0; i < sequence_regions.size(); ++i)
+        {
+            spine::String path = sequence.getPath(base_path, (int) i);
+            spine::AtlasRegion* region = FindRegion(path);
+            if (!region)
+            {
+                if (m_NameToIndex)
+                {
+                    RecordMissingRegion(path);
                 }
-                return SUPER(attachment);
+                region = m_DefaultRegion;
             }
-            case SP_ATTACHMENT_MESH:
-            case SP_ATTACHMENT_LINKED_MESH: {
-                spMeshAttachment* attachment = spMeshAttachment_create(name);
-                if (sequence) {
-                    if (!loadSequence(self->name_to_index, self->regions, path, sequence, self->default_region)) {
-                        spAttachment_dispose(SUPER(SUPER(attachment)));
-                        _spAttachmentLoader_setError(loader, "Couldn't load sequence for mesh attachment: ", path);
-                        return 0;
-                    }
-                } else {
-                    spAtlasRegion* region;
-                    if (is_atlas_available)
-                    {
-                        region = FindAtlasRegion(self->name_to_index, self->regions, path);
-                        if (!region) {
-                            spAttachment_dispose(SUPER(SUPER(attachment)));
-                            _spAttachmentLoader_setError(loader, "Region not found: ", path);
-                            return 0;
-                        }
-                    } else {
-                        region = self->default_region;
-                    }
-                    attachment->rendererObject = is_atlas_available ? region : 0;
-                    attachment->region = SUPER(region);
-                }
-                return SUPER(SUPER(attachment));
+            sequence_regions[i] = region;
+        }
+    }
+
+    spine::RegionAttachment* DefoldAtlasAttachmentLoader::newRegionAttachment(spine::Skin& skin,
+                                                                                const spine::String& placeholder,
+                                                                                const spine::String& name,
+                                                                                const spine::String& path,
+                                                                                spine::Sequence* sequence)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        PopulateSequence(path, *sequence);
+        return new spine::RegionAttachment(name, sequence);
+    }
+
+    spine::MeshAttachment* DefoldAtlasAttachmentLoader::newMeshAttachment(spine::Skin& skin,
+                                                                            const spine::String& placeholder,
+                                                                            const spine::String& name,
+                                                                            const spine::String& path,
+                                                                            spine::Sequence* sequence)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        PopulateSequence(path, *sequence);
+        return new spine::MeshAttachment(name, sequence);
+    }
+
+    spine::BoundingBoxAttachment* DefoldAtlasAttachmentLoader::newBoundingBoxAttachment(spine::Skin& skin,
+                                                                                          const spine::String& placeholder,
+                                                                                          const spine::String& name)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        return new spine::BoundingBoxAttachment(name);
+    }
+
+    spine::PathAttachment* DefoldAtlasAttachmentLoader::newPathAttachment(spine::Skin& skin,
+                                                                            const spine::String& placeholder,
+                                                                            const spine::String& name)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        return new spine::PathAttachment(name);
+    }
+
+    spine::PointAttachment* DefoldAtlasAttachmentLoader::newPointAttachment(spine::Skin& skin,
+                                                                              const spine::String& placeholder,
+                                                                              const spine::String& name)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        return new spine::PointAttachment(name);
+    }
+
+    spine::ClippingAttachment* DefoldAtlasAttachmentLoader::newClippingAttachment(spine::Skin& skin,
+                                                                                    const spine::String& placeholder,
+                                                                                    const spine::String& name)
+    {
+        SP_UNUSED(skin);
+        SP_UNUSED(placeholder);
+        return new spine::ClippingAttachment(name);
+    }
+
+    const char* DefoldAtlasAttachmentLoader::GetError() const
+    {
+        return m_Error.buffer() ? m_Error.buffer() : "";
+    }
+
+    void DefoldAtlasAttachmentLoader::ClearError()
+    {
+        m_Error = "";
+    }
+
+    void DefoldAtlasAttachmentLoader::SetError(const spine::String& error)
+    {
+        m_Error = error;
+    }
+
+    DefoldAtlasAttachmentLoader* CreateAttachmentLoader(dmGameSystemDDF::TextureSet* texture_set_ddf,
+                                                         spine::AtlasRegion* regions)
+    {
+        return new DefoldAtlasAttachmentLoader(texture_set_ddf, regions);
+    }
+
+    DefoldAtlasAttachmentLoader* CreateAttachmentLoader()
+    {
+        return new DefoldAtlasAttachmentLoader();
+    }
+
+    void Dispose(DefoldAtlasAttachmentLoader* loader)
+    {
+        delete loader;
+    }
+
+    spine::SkeletonData* ReadSkeletonData(DefoldAtlasAttachmentLoader* loader, const char* path,
+                                          const void* data, size_t size, bool null_terminated)
+    {
+        loader->ClearError();
+        spine::SkeletonData* skeleton = 0;
+        const char* ext = path ? strrchr(path, '.') : 0;
+        if (ext && (strcmp(ext, ".skel") == 0 || strcmp(ext, ".skelc") == 0))
+        {
+            if (!data || size < 9)
+                loader->SetError("binary skeleton is truncated");
+            else if (size > INT_MAX)
+                loader->SetError("binary skeleton is too large");
+            else
+            {
+                spine::SkeletonBinary binary(*loader);
+                skeleton = binary.readSkeletonData((const unsigned char*)data, (int)size);
+                if (!skeleton)
+                    loader->SetError(binary.getError());
             }
-            case SP_ATTACHMENT_BOUNDING_BOX:
-                return SUPER(SUPER(spBoundingBoxAttachment_create(name)));
-            case SP_ATTACHMENT_PATH:
-                return SUPER(SUPER(spPathAttachment_create(name)));
-            case SP_ATTACHMENT_POINT:
-                return SUPER(spPointAttachment_create(name));
-            case SP_ATTACHMENT_CLIPPING:
-                return SUPER(SUPER(spClippingAttachment_create(name)));
-            default:
-                _spAttachmentLoader_setUnknownTypeError(loader, type);
-                return 0;
         }
-
-        UNUSED(skin);
-    }
-
-    spDefoldAtlasAttachmentLoader* CreateAttachmentLoader(dmGameSystemDDF::TextureSet* texture_set_ddf, spAtlasRegion* regions)
-    {
-        spDefoldAtlasAttachmentLoader* self = NEW(spDefoldAtlasAttachmentLoader);
-        _spAttachmentLoader_init(SUPER(self), _spAttachmentLoader_deinit, spDefoldAtlasAttachmentLoader_createAttachment, 0, 0);
-
-        uint32_t n_animations = texture_set_ddf->m_Animations.m_Count;
-        dmHashTable64<uint32_t>* name_to_index = new dmHashTable64<uint32_t>;
-        name_to_index->SetCapacity(n_animations/2+1, n_animations);
-        for (uint32_t i = 0; i < n_animations; ++i)
+        else if (data && size && size < SIZE_MAX)
         {
-            dmhash_t h = dmHashString64(texture_set_ddf->m_Animations[i].m_Id);
-            name_to_index->Put(h, i);
+            // Only the JSON reader expects a NUL-terminated buffer.
+            char* copy = 0;
+            if (!null_terminated)
+            {
+                copy = new char[size + 1];
+                memcpy(copy, data, size);
+                copy[size] = 0;
+                data = copy;
+            }
+            spine::SkeletonJson json(*loader);
+            skeleton = json.readSkeletonData((const char*)data);
+            delete[] copy;
+            if (!skeleton)
+                loader->SetError(json.getError());
         }
 
-        self->name_to_index = name_to_index;
-        self->default_region = 0;
-        self->texture_set_ddf = texture_set_ddf;
-        self->regions = regions;
-
-        return self;
-    }
-
-    spDefoldAtlasAttachmentLoader* CreateAttachmentLoader()
-    {
-        spDefoldAtlasAttachmentLoader* self = NEW(spDefoldAtlasAttachmentLoader);
-        _spAttachmentLoader_init(SUPER(self), _spAttachmentLoader_deinit, spDefoldAtlasAttachmentLoader_createAttachment, 0, 0);
-
-        self->name_to_index = 0;
-        self->default_region = spAtlasRegion_create();
-        self->default_region->super.u = 0;
-        self->default_region->super.v = 0;
-        self->default_region->super.u2 = 1;
-        self->default_region->super.v2 = 1;
-        self->default_region->super.width = 1;
-        self->default_region->super.height = 1;
-        self->default_region->super.originalWidth = 1;
-        self->default_region->super.originalHeight = 1;
-        self->texture_set_ddf = 0;
-        self->regions = 0;
-        return self;
-    }
-
-    void Dispose(spDefoldAtlasAttachmentLoader* loader)
-    {
-        delete loader->name_to_index;
-        if (loader->default_region)
-            spAtlasRegion_dispose(loader->default_region);
-        spAttachmentLoader_dispose((spAttachmentLoader*)loader);
-    }
-
-    static bool HasExtension(const char* path, const char* extension)
-    {
-        if (!path)
-            return false;
-        const char* path_extension = strrchr(path, '.');
-        return path_extension && strcmp(path_extension, extension) == 0;
-    }
-
-    static void SetLoaderError(spAttachmentLoader* loader, const char* error)
-    {
-        FREE(loader->error1);
-        FREE(loader->error2);
-        loader->error1 = 0;
-        loader->error2 = 0;
-        MALLOC_STR(loader->error1, error ? error : "unknown error");
-    }
-
-    spSkeletonData* ReadSkeletonJsonData(spAttachmentLoader* loader, const char* path, void* json_data)
-    {
-        spSkeletonJson* skeleton_json = spSkeletonJson_createWithLoader(loader);
-        if (!skeleton_json) {
-            dmLogError("Failed to create spine skeleton for %s", path);
+        // The C++ JSON reader can return an empty skeleton for malformed input.
+        if (skeleton && skeleton->getBones().size() == 0)
+            loader->SetError("Spine skeleton has no root bone");
+        if (!skeleton || loader->GetError()[0])
+        {
+            if (!loader->GetError()[0])
+                loader->SetError("Invalid Spine skeleton data");
+            dmLogError("Failed to read Spine skeleton for %s: %s", path ? path : "<unknown>", loader->GetError());
+            delete skeleton;
             return 0;
         }
-
-        //DEBUGLOG("%s: %p   json: %p", __FUNCTION__, skeleton_json, json_data);
-
-        spSkeletonData* skeletonData = spSkeletonJson_readSkeletonData(skeleton_json, (const char *)json_data);
-        if (!skeletonData)
-        {
-            SetLoaderError(loader, skeleton_json->error);
-            spSkeletonJson_dispose(skeleton_json);
-            dmLogError("Failed to read spine skeleton for %s: %s", path, loader->error1);
-            return 0;
-        }
-        spSkeletonJson_dispose(skeleton_json);
-        return skeletonData;
+        return skeleton;
     }
 
-    static spSkeletonData* ReadSkeletonBinaryData(spAttachmentLoader* loader, const char* path, const void* binary_data, size_t binary_data_size)
-    {
-        if (!binary_data || binary_data_size < 9)
-        {
-            SetLoaderError(loader, "binary skeleton is truncated");
-            dmLogError("Failed to read spine skeleton for %s: %s", path, loader->error1);
-            return 0;
-        }
-        if (binary_data_size > INT_MAX)
-        {
-            SetLoaderError(loader, "binary skeleton is too large");
-            dmLogError("Failed to read spine skeleton for %s: %s", path, loader->error1);
-            return 0;
-        }
-
-        spSkeletonBinary* skeleton_binary = spSkeletonBinary_createWithLoader(loader);
-        if (!skeleton_binary)
-        {
-            dmLogError("Failed to create spine skeleton for %s", path);
-            return 0;
-        }
-
-        spSkeletonData* skeleton_data = spSkeletonBinary_readSkeletonData(skeleton_binary, (const unsigned char*)binary_data, (int)binary_data_size);
-        if (!skeleton_data)
-        {
-            SetLoaderError(loader, skeleton_binary->error);
-            spSkeletonBinary_dispose(skeleton_binary);
-            dmLogError("Failed to read spine skeleton for %s: %s", path, loader->error1);
-            return 0;
-        }
-        spSkeletonBinary_dispose(skeleton_binary);
-        return skeleton_data;
-    }
-
-    spSkeletonData* ReadSkeletonData(spAttachmentLoader* loader, const char* path, const void* data, size_t data_size)
-    {
-        FREE(loader->error1);
-        FREE(loader->error2);
-        loader->error1 = 0;
-        loader->error2 = 0;
-        if (HasExtension(path, ".skel") || HasExtension(path, ".skelc"))
-            return ReadSkeletonBinaryData(loader, path, data, data_size);
-        return ReadSkeletonJsonData(loader, path, (void*)data);
-    }
-
-} // namespace
+} // namespace dmSpine

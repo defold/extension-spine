@@ -27,49 +27,137 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_SEQUENCE_H
-#define SPINE_SEQUENCE_H
+#ifndef Spine_Sequence_h
+#define Spine_Sequence_h
 
-#include <spine/dll.h>
+#include <spine/Array.h>
+#include <spine/RTTI.h>
+#include <spine/SpineString.h>
 #include <spine/TextureRegion.h>
-#include <spine/Atlas.h>
-#include "Attachment.h"
-#include "Slot.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class SlotPose;
+	class RegionAttachment;
+	class MeshAttachment;
 
-_SP_ARRAY_DECLARE_TYPE(spTextureRegionArray, spTextureRegion*)
+	class SkeletonBinary;
+	class SkeletonJson;
 
-typedef struct spSequence {
-	int id;
-	int start;
-	int digits;
-	int setupIndex;
-	spTextureRegionArray *regions;
-} spSequence;
+	/// Holds texture regions, UVs, and vertex offsets for rendering a region or mesh attachment.
+	/// Regions must be populated and update() called before use.
+	class SP_API Sequence : public SpineObject {
+		friend class SkeletonBinary;
+		friend class SkeletonJson;
 
-SP_API spSequence *spSequence_create(int numRegions);
+	public:
+		/// @param count The number of texture regions this sequence will display.
+		/// @param pathSuffix If true, getPath(String, int) has a numeric suffix. If false, all regions will use the same path,
+		/// so count should be 1.
+		Sequence(int count, bool pathSuffix);
 
-SP_API void spSequence_dispose(spSequence *self);
+		/// Copy constructor.
+		Sequence(const Sequence &other);
 
-SP_API spSequence *spSequence_copy(spSequence *self);
+		~Sequence();
 
-SP_API void spSequence_apply(spSequence *self, spSlot *slot, spAttachment *attachment);
+		/// Computes UVs and offsets for the specified attachment. Must be called if the regions
+		/// or attachment properties are changed.
+		void update(RegionAttachment &attachment);
+		void update(MeshAttachment &attachment);
 
-SP_API void spSequence_getPath(spSequence *self, const char *basePath, int index, char *path);
+		/// The list of texture regions this sequence will display.
+		Array<TextureRegion *> &getRegions() {
+			return _regions;
+		}
 
-#define SP_SEQUENCE_MODE_HOLD 0
-#define SP_SEQUENCE_MODE_ONCE 1
-#define SP_SEQUENCE_MODE_LOOP 2
-#define SP_SEQUENCE_MODE_PINGPONG 3
-#define SP_SEQUENCE_MODE_ONCEREVERSE 4
-#define SP_SEQUENCE_MODE_LOOPREVERSE 5
-#define SP_SEQUENCE_MODE_PINGPONGREVERSE 6
+		/// Returns the getRegions() index for SlotPose::getSequenceIndex().
+		int resolveIndex(SlotPose &pose);
 
-#ifdef __cplusplus
+		/// Returns the texture region from getRegions() for the specified index.
+		TextureRegion *getRegion(int index);
+
+		/// Returns the UVs for the specified index. getRegions() must be populated and update() called before calling this method.
+		Array<float> &getUVs(int index);
+
+		/// Returns vertex offsets from the center of a RegionAttachment. Invalid to call for a MeshAttachment.
+		Array<float> &getOffsets(int index);
+
+		/// The starting number for the numeric getPath(String, int) suffix.
+		int getStart() {
+			return _start;
+		}
+
+		void setStart(int start) {
+			_start = start;
+		}
+
+		/// The minimum number of digits in the numeric getPath(String, int) suffix, for zero padding. 0 for no zero padding.
+		int getDigits() {
+			return _digits;
+		}
+
+		void setDigits(int digits) {
+			_digits = digits;
+		}
+
+		/// The index of the region to show for the setup pose.
+		int getSetupIndex() {
+			return _setupIndex;
+		}
+
+		void setSetupIndex(int setupIndex) {
+			_setupIndex = setupIndex;
+		}
+
+		/// Returns true if getPath(String, int) has a numeric suffix.
+		bool hasPathSuffix() {
+			return _pathSuffix;
+		}
+
+		/// Returns the specified base path with an optional numeric suffix for the specified index.
+		String &getPath(const String &basePath, int index);
+
+		/// Returns a unique ID for this sequence.
+		int getId() {
+			return _id;
+		}
+
+	private:
+		static int _nextID;
+		int _id;
+		Array<TextureRegion *> _regions;
+		bool _pathSuffix;
+		Array<Array<float>> _uvs;
+		Array<Array<float>> _offsets;
+		int _start;
+		int _digits;
+		int _setupIndex;
+		String _tmpPath;
+
+		static int nextID();
+	};
+
+	/// Controls how getRegions() are displayed over time.
+	enum SequenceMode {
+		SequenceMode_hold = 0,
+		SequenceMode_once = 1,
+		SequenceMode_loop = 2,
+		SequenceMode_pingpong = 3,
+		SequenceMode_onceReverse = 4,
+		SequenceMode_loopReverse = 5,
+		SequenceMode_pingpongReverse = 6
+	};
+
+	inline SequenceMode SequenceMode_valueOf(const String &value) {
+		if (value == "hold") return SequenceMode_hold;
+		if (value == "once") return SequenceMode_once;
+		if (value == "loop") return SequenceMode_loop;
+		if (value == "pingpong") return SequenceMode_pingpong;
+		if (value == "onceReverse") return SequenceMode_onceReverse;
+		if (value == "loopReverse") return SequenceMode_loopReverse;
+		if (value == "pingpongReverse") return SequenceMode_pingpongReverse;
+		return SequenceMode_hold;
+	}
 }
-#endif
 
 #endif

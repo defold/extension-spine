@@ -27,39 +27,60 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_TRANSFORMCONSTRAINT_H_
-#define SPINE_TRANSFORMCONSTRAINT_H_
+#ifndef Spine_TransformConstraint_h
+#define Spine_TransformConstraint_h
 
-#include <spine/dll.h>
+#include <spine/Constraint.h>
 #include <spine/TransformConstraintData.h>
-#include <spine/Bone.h>
+#include <spine/TransformConstraintPose.h>
+#include <spine/Array.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class Skeleton;
+	class Bone;
+	class BonePose;
 
-struct spSkeleton;
+	// Non-exported base class that inherits from the template
+	class TransformConstraintBase : public ConstraintGeneric<TransformConstraint, TransformConstraintData, TransformConstraintPose> {
+	public:
+		TransformConstraintBase(TransformConstraintData &data)
+			: ConstraintGeneric<TransformConstraint, TransformConstraintData, TransformConstraintPose>(data) {
+		}
+	};
 
-typedef struct spTransformConstraint {
-	spTransformConstraintData *data;
-	int bonesCount;
-	spBone **bones;
-	spBone *target;
-	float mixRotate, mixX, mixY, mixScaleX, mixScaleY, mixShearY;
-	int /*boolean*/ active;
-} spTransformConstraint;
+	/// Adjusts the world transform of the constrained bones to match that of the source bone.
+	///
+	/// See https://esotericsoftware.com/spine-transform-constraints Transform constraints in the Spine User Guide.
+	class SP_API TransformConstraint : public TransformConstraintBase {
+		friend class Skeleton;
+		friend class TransformConstraintTimeline;
 
-SP_API spTransformConstraint *
-spTransformConstraint_create(spTransformConstraintData *data, const struct spSkeleton *skeleton);
+	public:
+		RTTI_DECL
 
-SP_API void spTransformConstraint_dispose(spTransformConstraint *self);
+		TransformConstraint(TransformConstraintData &data, Skeleton &skeleton);
 
-SP_API void spTransformConstraint_update(spTransformConstraint *self);
+		virtual TransformConstraint &copy(Skeleton &skeleton);
 
-SP_API void spTransformConstraint_setToSetupPose(spTransformConstraint *self);
+		/// Applies the constraint to the constrained bones.
+		void update(Skeleton &skeleton, Physics physics) override;
 
-#ifdef __cplusplus
+		void sort(Skeleton &skeleton) override;
+
+		bool isSourceActive() override;
+
+		/// The bones that will be modified by this transform constraint.
+		Array<BonePose *> &getBones();
+
+		/// The bone whose world transform will be matched by the constrained bones.
+		Bone &getSource();
+
+		void setSource(Bone &source);
+
+	private:
+		Array<BonePose *> _bones;
+		Bone *_source;
+	};
 }
-#endif
 
-#endif /* SPINE_TRANSFORMCONSTRAINT_H_ */
+#endif /* Spine_TransformConstraint_h */

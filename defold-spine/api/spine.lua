@@ -91,7 +91,7 @@ function spine.set_skin(url, skin) end
 
 ---Adds one spine skin on a spine model to another on the same model.
 ---This changes the skin for everything using the same spine scene.
----Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+---Call spine.set_skin again on each affected model to refresh its attachments.
 ---To combine skins for a single model, pass a list of skins to spine.set_skin.
 ---@param url string|hash|url The Spine model to query
 ---@param skin_a string|hash Id of the corresponding skin that will recieve the added skin
@@ -100,7 +100,7 @@ function spine.add_skin(url, skin_a, skin_b) end
 
 ---Copies one spine skin on a spine model to another on the same model.
 ---This changes the skin for everything using the same spine scene.
----Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+---Call spine.set_skin again on each affected model to refresh its attachments.
 ---To combine skins for a single model, pass a list of skins to spine.set_skin.
 ---@param url string|hash|url The Spine model to query
 ---@param skin_a string|hash Id of the corresponding skin that will recieve the copied skin
@@ -109,7 +109,7 @@ function spine.copy_skin(url, skin_a, skin_b) end
 
 ---Clear all attachments and constraints from a skin on a spine model
 ---This changes the skin for everything using the same spine scene.
----Models already wearing it can crash, unless spine.set_skin is called on each of them right after.
+---Call spine.set_skin again on each affected model to refresh its attachments.
 ---@param url string|hash|url The Spine model to query
 ---@param skin string|hash Id of the corresponding skin
 function spine.clear_skin(url, skin) end

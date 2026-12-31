@@ -27,41 +27,64 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_ATTACHMENT_H_
-#define SPINE_ATTACHMENT_H_
+#ifndef Spine_Attachment_h
+#define Spine_Attachment_h
 
-#include <spine/dll.h>
+#include <spine/Array.h>
+#include <spine/RTTI.h>
+#include <spine/SpineObject.h>
+#include <spine/SpineString.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class Slot;
 
-struct spAttachmentLoader;
+	/// The base class for all attachments. Multiple Skeleton instances, slots, or skins can use the same attachments.
+	class SP_API Attachment : public SpineObject {
+		friend class Skin;
+		friend class SlotPose;
+		RTTI_DECL_NOPARENT
 
-typedef enum {
-	SP_ATTACHMENT_REGION,
-	SP_ATTACHMENT_BOUNDING_BOX,
-	SP_ATTACHMENT_MESH,
-	SP_ATTACHMENT_LINKED_MESH,
-	SP_ATTACHMENT_PATH,
-	SP_ATTACHMENT_POINT,
-	SP_ATTACHMENT_CLIPPING
-} spAttachmentType;
+	public:
+		explicit Attachment(const String &name);
 
-typedef struct spAttachment {
-	char *name;
-	spAttachmentType type;
-	const void *vtable;
-	int refCount;
-	struct spAttachmentLoader *attachmentLoader;
-} spAttachment;
+		virtual ~Attachment();
 
-void spAttachment_dispose(spAttachment *self);
+		const String &getName() const;
 
-spAttachment *spAttachment_copy(spAttachment *self);
+		virtual Attachment &copy() = 0;
 
-#ifdef __cplusplus
+		Attachment *getTimelineAttachment();
+
+		void setTimelineAttachment(Attachment *attachment);
+
+		Array<int> &getTimelineSlots();
+
+		void setTimelineSlots(Array<int> &timelineSlots);
+
+		/// Returns true if the slotIndex or any getTimelineSlots() have an attachment whose getTimelineAttachment() is this attachment.
+		/// @param slots The Skeleton::getSlots().
+		/// @param slotIndex The timeline's primary slot index.
+		bool isTimelineActive(Array<Slot *> &slots, int slotIndex, bool appliedPose);
+
+		int getRefCount();
+
+		// Skin copies are created after loading. Only skin maps and slot
+		// poses can own them, never the imported animation timelines.
+		bool isSkinCopy() const { return _skinCopy; }
+		int getSkinRefCount() const { return _refCount; }
+
+		void reference();
+
+		void dereference();
+
+	private:
+		const String _name;
+		Attachment *_timelineAttachment;
+		Array<int> _timelineSlots;
+		int _refCount;
+		int _poseRefCount;
+		bool _skinCopy;
+	};
 }
-#endif
 
-#endif /* SPINE_ATTACHMENT_H_ */
+#endif /* Spine_Attachment_h */

@@ -210,7 +210,7 @@
       type: function
       desc: Add a spine skin on a spine node to another skin on the same node.
             This changes the skin for everything using the same spine scene.
-            Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
             To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
       parameters:
         - name: node
@@ -237,7 +237,7 @@
       type: function
       desc: Copy a spine skin on a spine node to another skin on the same node.
             This changes the skin for everything using the same spine scene.
-            Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
             To combine skins for a single node, pass a list of skins to gui.set_spine_skin.
       parameters:
         - name: node
@@ -264,7 +264,7 @@
       type: function
       desc: Clear a spine skin on a spine node of all attachments and constraints
             This changes the skin for everything using the same spine scene.
-            Nodes already wearing it can crash, unless gui.set_spine_skin is called on each of them right after.
+            Call gui.set_spine_skin again on each affected node to refresh its attachments.
       parameters:
         - name: node
           type: node

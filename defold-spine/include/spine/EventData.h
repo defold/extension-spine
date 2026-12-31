@@ -27,31 +27,42 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_EVENTDATA_H_
-#define SPINE_EVENTDATA_H_
+#ifndef Spine_EventData_h
+#define Spine_EventData_h
 
-#include <spine/dll.h>
+#include <spine/SpineObject.h>
+#include <spine/SpineString.h>
+#include <spine/Event.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	/// Stores the setup pose values for an Event.
+	class SP_API EventData : public SpineObject {
+		friend class SkeletonBinary;
 
-typedef struct spEventData {
-	char *name;
-	int intValue;
-	float floatValue;
-	char *stringValue;
-	char *audioPath;
-	float volume;
-	float balance;
-} spEventData;
+		friend class SkeletonJson;
 
-SP_API spEventData *spEventData_create(const char *name);
+		friend class Event;
 
-SP_API void spEventData_dispose(spEventData *self);
+	public:
+		explicit EventData(const String &name);
 
-#ifdef __cplusplus
+		/// The name of the event, unique across all events in the skeleton.
+		const String &getName() const;
+
+		/// The setup values that are shared by all events with this data.
+		Event &getSetupPose();
+		const Event &getSetupPose() const;
+
+		/// Path to an audio file relative to the audio folder as defined in Spine.
+		const String &getAudioPath() const;
+
+		void setAudioPath(const String &inValue);
+
+	private:
+		const String _name;
+		String _audioPath;
+		Event _setupPose;
+	};
 }
-#endif
 
-#endif /* SPINE_EVENTDATA_H_ */
+#endif /* Spine_EventData_h */

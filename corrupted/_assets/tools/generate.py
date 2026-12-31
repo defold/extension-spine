@@ -73,7 +73,7 @@ def string_ref(strings: list[str], value: str | None) -> int:
     return 0 if value is None else strings.index(value) + 1
 
 
-def write_header(writer: BinaryWriter, version: str | None = "4.2.99") -> None:
+def write_header(writer: BinaryWriter, version: str | None = "4.3.99") -> None:
     writer.int32(0x43525250)
     writer.int32(0x54454421)
     writer.string(version)
@@ -101,9 +101,10 @@ def write_skeleton_prefix(
     # One root bone.
     writer.varint(1)
     writer.string("root")
-    for value in (0.0, bone_x, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0):
+    for value in (0.0, bone_x, 0.0, 1.0, 1.0, 0.0, 0.0):
         writer.float32(value)
-    writer.varint(0)  # inherit: normal
+    writer.byte(0)  # inherit: normal
+    writer.float32(0.0)  # length
     writer.byte(0)  # skinRequired
 
     writer.varint(1 if with_slot else 0)
@@ -115,9 +116,7 @@ def write_skeleton_prefix(
         writer.varint(string_ref(strings, setup_attachment))
         writer.varint(0)  # blend mode: normal
 
-    # IK, transform, path, and physics constraints.
-    for _ in range(4):
-        writer.varint(0)
+    writer.varint(0)  # constraints
 
 
 def write_default_skin(
@@ -188,6 +187,7 @@ def write_mesh(
         writer.float32(value)
     for index in (0, 1, 2, 2, 3, 0):
         writer.varint(index)
+    writer.varint(0)  # timeline slots
 
 
 def write_linked_mesh(
@@ -200,13 +200,14 @@ def write_linked_mesh(
 ) -> None:
     writer.byte(3 | 16)  # linked mesh with an explicit path
     writer.varint(string_ref(strings, path))
+    writer.varint(0)  # source slot index
     writer.varint(skin_index)
     writer.varint(string_ref(strings, parent))
 
 
 def write_empty_animation(writer: BinaryWriter) -> None:
     writer.varint(0)  # declared timeline count (unused by the runtime)
-    for _ in range(9):
+    for _ in range(11):  # includes slider and draw order folder timelines
         writer.varint(0)
 
 
@@ -406,7 +407,7 @@ def build_missing_deform_attachment() -> bytes:
     writer.varint(1)
     writer.string("missing-deform-attachment")
     writer.varint(1)  # declared timeline count
-    for _ in range(6):  # slot, bone, IK, transform, path, physics timelines
+    for _ in range(7):  # slot, bone, IK, transform, path, physics, slider timelines
         writer.varint(0)
     writer.varint(1)  # attachment timeline skin groups
     writer.varint(0)  # default skin
@@ -427,8 +428,6 @@ def build_unknown_attachment_type() -> bytes:
     writer.varint(string_ref(strings, "unknown-attachment"))
     writer.byte(7)  # no SP_ATTACHMENT_* value maps to 7
 
-    # readSkin returns NULL without setting an error. These bytes are then read
-    # as the normal top-level counts, demonstrating the silent acceptance path.
     writer.varint(0)  # additional skins
     writer.varint(0)  # events
     writer.varint(0)  # animations
@@ -453,25 +452,25 @@ CASES = [
     ),
     Case(
         "01_truncated_header",
-        "Eight-byte file rejected by ReadSkeletonBinaryData before parsing.",
+        "Eight-byte file rejected by ReadSkeletonData before parsing.",
         "Fatal resource error; editor remains responsive.",
-        "spine_loader.cpp: binary_data_size < 9",
+        "spine_loader.cpp: size < 9",
         "",
         build_truncated_header,
     ),
     Case(
         "02_missing_version",
         "Header contains a null version string.",
-        "Fatal 'Skeleton version is missing' resource error.",
-        "SkeletonBinary.c: missing version",
+        "Fatal version mismatch resource error.",
+        "SkeletonBinary.cpp: missing version",
         "",
         build_missing_version,
     ),
     Case(
         "03_version_mismatch",
-        "Header declares Spine 3.8 for a 4.2 runtime.",
+        "Header declares Spine 3.8 for a 4.3 runtime.",
         "Fatal version mismatch resource error.",
-        "SkeletonBinary.c: version prefix mismatch",
+        "SkeletonBinary.cpp: version prefix mismatch",
         "",
         build_version_mismatch,
     ),
@@ -479,7 +478,7 @@ CASES = [
         "04_missing_region",
         "Region attachment names a region absent from the local atlas.",
         "Fatal atlas/region error when the root GO is opened.",
-        "SkeletonBinary.c: region attachment loader returns NULL",
+        "spine_loader.cpp: missing region",
         "",
         build_missing_region,
     ),
@@ -487,7 +486,7 @@ CASES = [
         "05_missing_mesh_region",
         "Mesh attachment names a region absent from the local atlas.",
         "Fatal atlas/region error; allocated mesh arrays are cleaned up.",
-        "SkeletonBinary.c: mesh attachment loader returns NULL",
+        "spine_loader.cpp: missing mesh region",
         "",
         build_missing_mesh_region,
     ),
@@ -495,7 +494,7 @@ CASES = [
         "06_missing_region_sequence",
         "Region sequence resolves to atlas regions that do not exist.",
         "Fatal sequence-loading error when the root GO is opened.",
-        "SkeletonBinary.c: region sequence attachment returns NULL",
+        "spine_loader.cpp: missing region sequence frame",
         "",
         build_missing_region_sequence,
     ),
@@ -503,7 +502,7 @@ CASES = [
         "07_missing_mesh_sequence",
         "Mesh sequence resolves to atlas regions that do not exist.",
         "Fatal sequence-loading error; mesh arrays and sequence are cleaned up.",
-        "SkeletonBinary.c: mesh sequence attachment returns NULL",
+        "spine_loader.cpp: missing mesh sequence frame",
         "",
         build_missing_mesh_sequence,
     ),
@@ -511,47 +510,47 @@ CASES = [
         "08_missing_linked_mesh_region",
         "Linked mesh uses an atlas path that does not exist.",
         "Fatal atlas/region error while creating the linked mesh.",
-        "SkeletonBinary.c: linked-mesh attachment loader returns NULL",
+        "spine_loader.cpp: missing linked mesh region",
         "",
         build_missing_linked_mesh_region,
     ),
     Case(
         "09_missing_linked_mesh_parent",
         "Linked mesh names a parent attachment that is absent.",
-        "Fatal 'Parent mesh not found' resource error.",
-        "SkeletonBinary.c: linked-mesh parent lookup",
+        "Fatal 'Source mesh not found' resource error.",
+        "SkeletonBinary.cpp: linked-mesh source lookup",
         "",
         build_missing_linked_mesh_parent,
     ),
     Case(
         "10_invalid_slot_timeline",
         "Animation contains an unknown slot timeline type.",
-        "Fatal 'Animation corrupted' resource error.",
-        "SkeletonBinary.c: slot timeline default branch",
+        "Fatal 'Invalid slot timeline type' resource error.",
+        "SkeletonBinary.cpp: slot timeline default branch",
         "",
         build_invalid_slot_timeline,
     ),
     Case(
         "11_invalid_bone_timeline",
         "Animation contains an unknown bone timeline type.",
-        "Fatal 'Animation corrupted' resource error.",
-        "SkeletonBinary.c: bone timeline default branch",
+        "Fatal 'Invalid bone timeline type' resource error.",
+        "SkeletonBinary.cpp: bone timeline default branch",
         "",
         build_invalid_bone_timeline,
     ),
     Case(
         "12_missing_deform_attachment",
         "Animation deform timeline references an absent attachment.",
-        "Fatal 'Animation corrupted' resource error.",
-        "SkeletonBinary.c: attachment timeline lookup",
+        "Fatal 'Timeline attachment not found' resource error.",
+        "SkeletonBinary.cpp: attachment timeline lookup",
         "",
         build_missing_deform_attachment,
     ),
     Case(
         "13_unknown_attachment_type",
         "Skin attachment has the unused type value 7.",
-        "Must not crash. Current runtime silently drops it and opens empty.",
-        "SkeletonBinary.c: attachment switch default / readSkin NULL",
+        "Fatal 'Error reading attachment' resource error.",
+        "SkeletonBinary.cpp: attachment switch default / readSkin NULL",
         "",
         build_unknown_attachment_type,
     ),
@@ -701,15 +700,13 @@ atlas and exercises the intended attachment-loader failure.
 
 ## Known limits
 
-- `spSkeletonBinary_readSkeletonDataFile` is not used by the editor buffer path,
+- `SkeletonBinary::readSkeletonDataFile` is not used by the editor buffer path,
   so its missing-file branch cannot be reached by a linked editor asset.
-- The `Skin not found` linked-mesh branch requires an invalid/out-of-range skin
-  pointer before the check. Such a fixture invokes undefined memory access in the
-  current runtime and would make this project unsafe to open, so it is not stored
-  as an active `.skel` resource.
+- Linked meshes require an in-range skin index. Out-of-range indices would
+  cause undefined behavior in the runtime and are omitted.
 - Allocation-failure branches require fault-injected allocation, not file data.
 - The eight-byte truncation case covers the loader's safe length guard. Deeper
-  truncations are omitted until `SkeletonBinary.c` checks `input->end` on reads.
+  truncations are omitted until `SkeletonBinary.cpp` checks `input.end` on reads.
 
 Regenerate or verify the deterministic assets with:
 

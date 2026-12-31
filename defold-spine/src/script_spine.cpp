@@ -531,8 +531,7 @@ namespace dmSpine
     /*# clears a spine skin
      * Clears the current attachments and constraints on a spine skin.
      * This changes the skin for everything using the same spine scene.
-     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
-     * right after.
+     * Call [ref:spine.set_skin] again on each affected model to refresh its attachments.
      *
      * @name spine.clear_skin
      * @param url [type:string|hash|url] the spine model for which to clear a skin
@@ -577,8 +576,7 @@ namespace dmSpine
      * Copies the attachments and constraints of one spine skin on a spine model to another
      * on the same spine model.
      * This changes the skin for everything using the same spine scene.
-     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
-     * right after. To combine skins for a single model,
+     * Call [ref:spine.set_skin] again on each affected model to refresh its attachments. To combine skins for a single model,
      * pass a list of skins to [ref:spine.set_skin].
      *
      * @name spine.copy_skin
@@ -640,8 +638,7 @@ namespace dmSpine
     /*# adds one spine skin to another
      * Adds a spine skins attachments and constraints to another spine skin on the same model
      * This changes the skin for everything using the same spine scene.
-     * Models already wearing it can crash, unless [ref:spine.set_skin] is called on each of them
-     * right after. To combine skins for a single model,
+     * Call [ref:spine.set_skin] again on each affected model to refresh its attachments. To combine skins for a single model,
      * pass a list of skins to [ref:spine.set_skin].
      *
      * @name spine.add_skin
@@ -892,7 +889,7 @@ namespace dmSpine
         dmhash_t ik_constraint_id = dmScript::CheckHashOrString(L, 2);
         Vectormath::Aos::Vector3* position = dmScript::CheckVector3(L, 3);
 
-        if (!CompSpineModelSetIKTargetPosition(component, ik_constraint_id, 1.0f, (Point3)*position))
+        if (!CompSpineModelSetIKTargetPosition(component, ik_constraint_id, (Point3)*position))
         {
             return DM_LUA_ERROR("the IK constraint target '%s' could not be found", dmHashReverseSafe64(ik_constraint_id));
         }
@@ -944,7 +941,7 @@ namespace dmSpine
         // if (target_instance == 0)
         //     return luaL_error(L, "Could not find any instance with id '%s'.", dmHashReverseSafe64(target.m_Path));
 
-        if (!CompSpineModelSetIKTargetInstance(component, ik_constraint_id, 1.0f, target.m_Path))
+        if (!CompSpineModelSetIKTargetInstance(component, ik_constraint_id, target.m_Path))
         {
             char str[128];
             return DM_LUA_ERROR("the IK constraint target '%s' could not be found", dmScript::GetStringFromHashOrString(L, 2, str, sizeof(str)));

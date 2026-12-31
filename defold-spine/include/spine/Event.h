@@ -27,32 +27,69 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_EVENT_H_
-#define SPINE_EVENT_H_
+#ifndef Spine_Event_h
+#define Spine_Event_h
 
-#include <spine/dll.h>
-#include <spine/EventData.h>
+#include <spine/SpineObject.h>
+#include <spine/SpineString.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class EventData;
 
-typedef struct spEvent {
-	spEventData *data;
-	float time;
-	int intValue;
-	float floatValue;
-	char *stringValue;
-	float volume;
-	float balance;
-} spEvent;
+	/// Fired by EventTimeline when specific animation times are reached.
+	///
+	/// See Timeline::apply(), AnimationStateListener::event(), and
+	/// https://esotericsoftware.com/spine-events Events in the Spine User Guide.
+	class SP_API Event : public SpineObject {
+		friend class SkeletonBinary;
 
-SP_API spEvent *spEvent_create(float time, spEventData *data);
+		friend class SkeletonJson;
 
-SP_API void spEvent_dispose(spEvent *self);
+		friend class AnimationState;
 
-#ifdef __cplusplus
+	public:
+		Event(float time, const EventData &data);
+
+		/// The event's setup pose data.
+		const EventData &getData();
+
+		/// The animation time this event was keyed, or -1 for the setup pose.
+		float getTime();
+
+		/// The integer payload for this event.
+		int getInt();
+
+		void setInt(int inValue);
+
+		/// The float payload for this event.
+		float getFloat();
+
+		void setFloat(float inValue);
+
+		/// The string payload for this event.
+		const String &getString();
+
+		void setString(const String &inValue);
+
+		/// If an audio path is set, the volume for the audio.
+		float getVolume();
+
+		void setVolume(float inValue);
+
+		/// If an audio path is set, the left/right balance for the audio.
+		float getBalance();
+
+		void setBalance(float inValue);
+
+	private:
+		const EventData &_data;
+		const float _time;
+		int _intValue;
+		float _floatValue;
+		String _stringValue;
+		float _volume;
+		float _balance;
+	};
 }
-#endif
 
-#endif /* SPINE_EVENT_H_ */
+#endif /* Spine_Event_h */

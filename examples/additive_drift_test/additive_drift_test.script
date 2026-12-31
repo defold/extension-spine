@@ -4,6 +4,7 @@
 --   "offset"     a bone with setup position (10, 20)
 --   "ik_target"  the target of the "ik" constraint, with setup position (10, 0)
 --   "arm"        the bone moved by the "ik" constraint, 10 long
+--   "partial_arm" follows the same target with a constant 25% IK mix
 --   "tint"       a slot with setup alpha 1
 -- The animations key constant values, so the pose must be the same every frame.
 
@@ -106,6 +107,29 @@ local tests = {
         check_position(model, "offset", 18, 25)
     end },
 
+    { "partial weight with only X keyed below", function(model)
+        play(model, "base_x", { track = 1 })
+        play(model, "offset_xy", { track = 2, alpha = 0.5 })
+        check_position(model, "offset", 14, 22.5)
+    end },
+
+    { "delayed additive scale and shear match single-axis curves", function(model)
+        local combined = spine.get_go(model.url, "offset")
+        local separate = spine.get_go(model.url, "ik_target")
+        play(model, "scaled_and_sheared", { track = 2 })
+        wait_frame()
+        wait_frame()
+        check_near(go.get_scale(combined).y, 2, "initial scale")
+        -- Shear X changes the direction of the bone's X axis, exposed as its GO rotation.
+        check_near(go.get_rotation(combined).z, math.sin(math.rad(15)), "initial shear")
+        play(model, "delayed_axes", add({ blend_duration = 0.5 }))
+        for frame = 1, FRAMES do
+            wait_frame()
+            check_near(go.get_scale(combined).y, go.get_scale(separate).y, "scale Y on frame " .. frame)
+            check_near(go.get_rotation(combined).z, go.get_rotation(separate).z, "shear X on frame " .. frame)
+        end
+    end },
+
     { "two additive tracks", function(model)
         play(model, "offset_x", ADD)
         play(model, "offset_xy", add({ track = 3 }))
@@ -133,6 +157,22 @@ local tests = {
         check_position(model, "offset", 15, 20)
         spine.cancel(model.url)
         check_position(model, "offset", 15, 20)
+    end },
+
+    { "scripted IK targets preserve the authored mix", function(model)
+        local arm = spine.get_go(model.url, "partial_arm")
+        local function check_mix(angle, description)
+            wait_frame()
+            local direction = vmath.rotate(go.get_rotation(arm), vmath.vector3(1, 0, 0))
+            check_near(direction.x, math.cos(angle * 0.25), description)
+        end
+        spine.set_ik_target_position(model.url, "partial", model.position + vmath.vector3(0, 10, 0))
+        check_mix(math.pi / 2, "position target")
+        -- The offset bone is at (10, 20) in model space.
+        spine.set_ik_target(model.url, "partial", spine.get_go(model.url, "offset"))
+        check_mix(math.atan(2), "game object target")
+        spine.reset_ik_target(model.url, "partial")
+        check_mix(math.atan(2), "released target")
     end },
 
     { "static IK position set before the additive animation", function(model)
@@ -227,6 +267,16 @@ local tests = {
     -- The first animation to key a property does, the ones after it only do with MIX_BLEND_SETUP.
     { "zero weight above the additive animation", function(model)
         check_other_animation(model, "target_50", { track = 3, alpha = 0 }, 105, 105)
+
+        -- Interrupt an upper-track fade after assigning a new target. The
+        -- outgoing X key now has zero weight and must leave the target intact.
+        play(model, "target_50_x", { track = 3 })
+        wait_frame()
+        play(model, "none", { track = 3, blend_duration = 1 })
+        set_ik_position(model, 100)
+        wait_frame()
+        play(model, "none", { track = 3 })
+        check_position(model, "ik_target", 105, 0)
     end },
 
     { "before first key above the additive animation", function(model)
@@ -295,6 +345,37 @@ local tests = {
 
 local function set_alpha(model, alpha)
     spine.set_slot_color(model.url, "tint", vmath.vector4(1, 1, 1, alpha))
+end
+
+-- Run after the other checks, since reloading replaces every model's bone IDs.
+function on_message(self, message_id, message)
+    if message_id ~= hash("run_automation_regression") then return end
+    if not message.reload then
+        local model = create_model(vmath.vector3(200, 470, 0))
+        self.reload_model = model
+        spine.set_slot_color(model.url, "tint", vmath.vector4(0.3, 0.6, 1, 0.4))
+        set_ik_position(model, 100, 20)
+        play(model, "target_5", ADD)
+        play(model, "alpha_06", add({ track = 3, alpha = 0.5 }))
+        print("Scripted additive bases applied")
+        return
+    end
+
+    local function check_target(bone)
+        local position = go.get_position(bone)
+        check_near(position.x, 105, "additive IK x")
+        check_near(position.y, 20, "additive IK y")
+    end
+    local bone = spine.get_go(self.reload_model.url, "ik_target")
+    check_target(bone)
+    local scene = "/examples/additive_drift_test/additive_drift_test.spinescenec"
+    resource.set(scene, resource.load(scene))
+    timer.delay(0, true, function(self, handle)
+        if go.exists(bone) then return end
+        timer.cancel(handle)
+        check_target(spine.get_go(self.reload_model.url, "ik_target"))
+        print("Scripted additive bases reloaded")
+    end)
 end
 
 -- Lua can't read a slot color back, so these are compared by eye.

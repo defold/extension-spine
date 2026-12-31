@@ -27,31 +27,48 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_PATHATTACHMENT_H_
-#define SPINE_PATHATTACHMENT_H_
+#ifndef Spine_PathAttachment_h
+#define Spine_PathAttachment_h
 
-#include <spine/dll.h>
-#include <spine/Attachment.h>
 #include <spine/VertexAttachment.h>
-#include <spine/Atlas.h>
-#include <spine/Slot.h>
+#include <spine/Color.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class SP_API PathAttachment : public VertexAttachment {
+		friend class SkeletonBinary;
 
-typedef struct spPathAttachment {
-	spVertexAttachment super;
-	int lengthsLength;
-	float *lengths;
-	int/*bool*/ closed, constantSpeed;
-	spColor color;
-} spPathAttachment;
+		friend class SkeletonJson;
 
-SP_API spPathAttachment *spPathAttachment_create(const char *name);
+		RTTI_DECL
 
-#ifdef __cplusplus
+	public:
+		explicit PathAttachment(const String &name);
+
+		/// The length in the setup pose from the start of the path to the end of each curve.
+		Array<float> &getLengths();
+
+		void setLengths(Array<float> &inValue);
+
+		bool getClosed();
+
+		void setClosed(bool inValue);
+
+		/// If true, additional calculations are performed to make computing positions along the path more accurate so
+		/// movement along the path has a constant speed.
+		bool getConstantSpeed();
+
+		void setConstantSpeed(bool inValue);
+
+		Color &getColor();
+
+		virtual Attachment &copy() override;
+
+	private:
+		Array<float> _lengths;
+		bool _closed;
+		bool _constantSpeed;
+		Color _color;
+	};
 }
-#endif
 
-#endif /* SPINE_PATHATTACHMENT_H_ */
+#endif /* Spine_PathAttachment_h */

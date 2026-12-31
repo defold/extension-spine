@@ -33,7 +33,7 @@ import com.dynamo.spine.proto.Spine.SpineSceneDesc;
 
 /** Shared source and skeleton validation for Spine scenes, models and GUI nodes. */
 public final class SpineSceneValidator implements IPlugin {
-    public static final String CACHE_KEY = "spine-validation-v1";
+    public static final String CACHE_KEY = "spine-validation-v2";
     private static final Map<String, CacheEntry> metadataCache = new ConcurrentHashMap<>();
 
     private static final class CacheEntry {

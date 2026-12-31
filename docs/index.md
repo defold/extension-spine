@@ -5,7 +5,7 @@ brief: This manual explains how to bring Spine animations from _Spine_ into Defo
 
 # Spine animation
 
-### **Current Spine Runtime Version Supported: 4.2.xx**
+### **Current Spine Runtime Version Supported: 4.3.xx**
 
 _Spine_ is a third party animation tool by Esoteric Software. Spine animation provides 2D _skeletal animation_ support (see http://en.wikipedia.org/wiki/Skeletal_animation). This is a fundamentally different technique from [flipbook animations](/manuals/flipbook-animation) that is closer to cutout animation. In cutout animation separate pieces of the animated object (e.g body parts, eyes, mouth etc) are moved individually between each frame. Spine animation let you build an invisible, virtual skeleton consisting of a hierarchy of interconnected _bones_. This skeleton, or _rig_, is then animated and individual images are attached to the bones. Defold supports animations exported in Spine's [JSON](https://esotericsoftware.com/spine-json-format) and [binary](https://esotericsoftware.com/spine-binary-format) skeleton data formats. Skeletal animation is very smooth since the engine can interpolate the location of each bone for each frame. It is particularly useful to animate characters and animals, but works very well for other types of objects, like ropes, vehicles or foliage.
 
@@ -14,6 +14,8 @@ _Spine_ is a third party animation tool by Esoteric Software. Spine animation pr
 
 
 ## Requirements
+
+The Spine 4.3 extension requires Defold 1.14.4 or later.
 
 ### Installation
 To use this library in your Defold project, add the needed version URL to your game.project dependencies from [Releases](https://github.com/defold/extension-spine/releases):
@@ -31,10 +33,10 @@ Spine animations used to be part of the main Defold engine. Starting with Defold
 * The file suffix for JSON data is `.spinejson`
     - Set this as the output suffix in the Spine Editor
 
-* Update the spine source files to latest version
-    - The new runtime is based on Spine 4.2.xx
+* Update the Spine source files to the supported version
+    - The runtime is based on Spine 4.3.xx
 
-    - NOTE: The old spine version json files won't work as they are too old!
+    - NOTE: Re-export JSON and binary skeletons with Spine 4.3. The 4.3 runtime rejects 4.2 exports.
 
 * Update the `.spinescene` files in the project replacing the `.json` reference to the corresponding `.spinejson` file
 
@@ -240,6 +242,12 @@ Spine nodes in a GUI work the same way, using `gui.set_spine_skin()` and `gui.ge
 Slot, skeleton and attachment colors have 8 bits per channel, and values outside 0 to 1 are clamped. This doesn't apply to `tint`.
 
 
+### Custom vertex shaders
+
+Spine models use a 28-byte vertex with `position` (float3), `texcoord0` (normalized unsigned short2), `color` and `darkcolor` (normalized RGBA8), and `page_index` (float). Declare both colors as `vec4`. Read the dark tint from `darkcolor.rgb`. Its alpha channel is always 1.
+
+Both colors are unpremultiplied. The default vertex shader in `/defold-spine/assets/spine.vp` multiplies both RGB values by `color.a` once. GUI Spine nodes use the engine's GUI vertex format.
+
 ### The bone hierarchy
 
 The individual bones in the Spine skeleton are represented internally as game objects. In the *Outline* view of the Spine model component, the full hierarchy is visible. You can see each bone's name and its place in the skeleton hierarchy.
@@ -373,7 +381,14 @@ end
 
 Animations can be played using different `spine.MIX_BLEND_*` modes, specified by the `mix_blend` field in the `play_properties` table, which is passed as the optional fourth argument to the `spine.play_anim` function. This value is ignored for animations on the first track and defaults to `spine.MIX_BLEND_REPLACE` for all other tracks.
 
-For a detailed description of the different MixBlend modes, see the [Spine Documentation](https://esotericsoftware.com/spine-api-reference#MixBlend).
+On higher tracks, `spine.MIX_BLEND_ADD` adds animation offsets to the underlying pose.
+`spine.MIX_BLEND_SETUP` uses the setup pose as the blend source.
+`spine.MIX_BLEND_FIRST` and `spine.MIX_BLEND_REPLACE` both use Spine 4.3's
+automatic blend source for each timeline.
+
+### Hot reloading a Spine scene
+
+Spine models and GUI nodes resume matching animations at their current cursors and blend weights. Spine chooses each bone's rotation direction again at reload time. If you reload during a crossfade or a partially weighted animation, a bone may turn in a different direction or jump to a different angle.
 
 ## Playback Modes
 

@@ -88,10 +88,21 @@ namespace dmSpine
         {
             return dmResource::RESULT_DDF_ERROR;
         }
+        // Keep the scene loaded across a descriptor-only reload even when this
+        // model holds its last resource reference.
+        SpineModelResource replacement = {};
+        replacement.m_Ddf = ddf;
+        dmResource::Result result = AcquireResources(params->m_Factory, &replacement, params->m_Filename);
+        if (result != dmResource::RESULT_OK)
+        {
+            ReleaseResources(params->m_Factory, &replacement);
+            return result;
+        }
+
         SpineModelResource* model_resource = (SpineModelResource*)dmResource::GetResource(params->m_Resource);
         ReleaseResources(params->m_Factory, model_resource);
-        model_resource->m_Ddf = ddf;
-        return AcquireResources(params->m_Factory, model_resource, params->m_Filename);
+        *model_resource = replacement;
+        return dmResource::RESULT_OK;
     }
 
     static ResourceResult ResourceTypeModel_Register(HResourceTypeContext ctx, HResourceType type)

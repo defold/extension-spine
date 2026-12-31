@@ -2,28 +2,91 @@
 
 # Spine animations for Defold
 
-> ### **Current Spine Runtime Version Supported: 4.2.xx**
+> ### **Current Spine Runtime Version Supported: 4.3.xx**
 
 Defold [native extension](https://www.defold.com/manuals/extensions/) for interacting with Spine animations.
+
+Spine 4.3 requires Defold 1.14.4 or later for the public SIMD API.
 
 [Manual, API and setup instructions](https://www.defold.com/extension-spine/) is available on the official Defold site.
 
 ## Pull requests
 We happily accept [pull requests](https://github.com/defold/extension-spine/compare) that solve [reported issues](https://github.com/defold/extension-spine/issues).
 
+## Running regression tests
+
+Run the standalone checks from the repository root with Bash, a C++11
+compiler and Python 3. These checks run without the Defold editor or the
+Automation Bridge.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_validate_spine_automation.py
+./tests/native/run.sh
+```
+
+The native runner compiles the Spine runtime once in a temporary directory
+and runs every `tests/native/test_*.cpp` suite. Set `CXX` to select the
+compiler.
+
+CI also tests the SIMD bounds calculation, Defold vertex writers and render dispatch. The cache tests
+read back vertex and index buffers from Defold's null graphics adapter after
+changing attachments, slot visibility and scenes between draws in one frame.
+To include those tests locally on macOS or Linux, unpack
+the [Defold 1.14.4 alpha SDK](https://d.defold.com/archive/alpha/be3e532cadd7f4a22083a5feaf99172c7d1e234c/engine/defoldsdk.zip)
+and point `DYNAMO_HOME` at its `defoldsdk` directory.
+
+```sh
+DYNAMO_HOME=/path/to/defoldsdk ./tests/native/run.sh --with-defold
+```
+
+The [Bob suite](tests/bob/README.md) checks preview geometry through the
+installed editor plugins. For game object and GUI tests, run the examples below.
+
+## Validating the examples
+
+The optional [Automation Bridge](https://github.com/defold/extension-automation-bridge/tree/2.7.0)
+validator runs the examples in a desktop debug build. It needs both the
+native extension and the matching Python wrapper.
+
+1. Add the following line under `[project]` in the example project's
+   `game.project` and run **Project → Fetch Libraries** in Defold.
+   The example project already enables `[automation_bridge] application_api = 1`.
+
+   ```ini
+   dependencies#1 = https://github.com/defold/extension-automation-bridge/archive/refs/tags/2.7.0.zip
+   ```
+
+2. From the repository root, run the validator with the wrapper from the
+   same release. For example, with a sibling checkout at tag `2.7.0`, run
+
+   ```sh
+   python3 scripts/validate_spine_automation.py --wrapper-root ../extension-automation-bridge/automation_bridge/automation-bridge-python
+   ```
+
+   You can omit `--wrapper-root` if you copied the wrapper to
+   `automation-bridge-python/` in this project or installed it in your Python
+   environment. The project copy takes precedence. Reports and screenshots
+   go to `build/automation-results/`.
+
+3. Remove the optional dependency and fetch libraries again when finished.
+
 ## Updating the Spine runtime version
 
-The Spine C runtime is included as source in this repository:
+Re-export JSON and binary skeletons with Spine 4.3. The 4.3 runtime rejects 4.2 exports.
+
+The extension vendors the official Spine C++ runtime (`spine-cpp`) in two directories.
 
 - `defold-spine/commonsrc/spine/` — runtime source files.
 - `defold-spine/include/spine/` — runtime headers.
 
 The runtime is compiled together with the native extension and editor plugins. The included runtime's major and minor version are recorded in `defold-spine/include/spine/Version.h`.
 
+The game object allocator in [spine_loader.cpp](defold-spine/commonsrc/spine_loader.cpp) groups each skeleton's bones and slots into separate blocks. It relies on the allocation tags from `Skeleton.cpp` and the order in which the runtime creates these objects. When updating Spine, check those sites and run `tests/native/run.sh --with-defold` to verify ownership, fallback allocation and deferred destruction.
+
 To update the runtime:
 
 1. Review the upstream Spine runtime changelog for breaking changes.
-2. Update the source files and headers from the desired Spine C runtime revision. Review and preserve any Defold-specific changes.
+2. Update the source files and headers from the desired `spine-cpp` revision. Review any Defold-specific changes and record the upstream branch and commit in [SPINE_RUNTIME.md](defold-spine/SPINE_RUNTIME.md).
 3. Update the supported version in this README and `docs/index.md` if it changes.
 4. Rebuild the editor plugins using the instructions below.
 5. Verify editor previews and game builds on supported platforms, including both JSON and binary Spine assets. Update example assets if the required Spine export version changes.
@@ -32,7 +95,7 @@ To update the runtime:
 
 Rebuild the plugin libraries and JAR after changing the native or Java plugin code, or shared runtime code.
 
-The GUI plugin requires Defold 1.14.1 or later, with `IGuiCustomNode.migrateScene(GuiSceneMigrationContext)` and the `create`/`build` callbacks that receive `GuiBuildContext`, task, node and layout arguments. Bob shares one context across all custom nodes in each GUI task. Use the matching Defold SDK when rebuilding it, and update Bob and the Spine plugin together when building legacy GUI files.
+The GUI plugin uses `IGuiCustomNode.migrateScene(GuiSceneMigrationContext)` and the `create`/`build` callbacks that receive `GuiBuildContext`, task, node and layout arguments. Bob shares one context across all custom nodes in each GUI task. Use the matching Defold SDK when rebuilding it, and update Bob and the Spine plugin together when building legacy GUI files.
 
 ### Bob validation
 

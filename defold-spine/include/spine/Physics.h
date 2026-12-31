@@ -27,27 +27,24 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_PHYSICS_H_
-#define SPINE_PHYSICS_H_
+#ifndef Spine_Physics_h
+#define Spine_Physics_h
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	/// Determines how physics and other non-deterministic updates are applied.
+	enum Physics {
+		/// Physics are not updated or applied.
+		Physics_None,
 
-/** Determines how physics and other non-deterministic updates are applied. */
-typedef enum {
-  /** Physics are not updated or applied. */
-  SP_PHYSICS_NONE,
-  /** Physics are reset to the current pose. */
-  SP_PHYSICS_RESET,
-  /** Physics are updated and the pose from physics is applied. */
-  SP_PHYSICS_UPDATE,
-  /** Physics are not updated but the pose from physics is applied. */
-  SP_PHYSICS_POSE
-} spPhysics;
+		/// Physics are reset via PhysicsConstraint::reset().
+		Physics_Reset,
 
-#ifdef __cplusplus
+		/// Physics are updated and the pose from physics is applied.
+		Physics_Update,
+
+		/// Physics are not updated but the pose from physics is applied.
+		Physics_Pose
+	};
 }
-#endif
 
 #endif

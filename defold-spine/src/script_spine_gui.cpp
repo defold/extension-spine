@@ -360,8 +360,7 @@ namespace dmSpine
      * Adds one spine skin on a spine node to another spine skin on the same node.
      * This adds attachments and constraints from one skin to another.
      * This changes the skin for everything using the same spine scene.
-     * Nodes already wearing it can crash, unless [ref:gui.set_spine_skin] is called on each of them
-     * right after. To combine skins for a single node,
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments. To combine skins for a single node,
      * pass a list of skins to [ref:gui.set_spine_skin].
      *
      * This function call does alter the recieving skin in runtime. A skin
@@ -399,8 +398,7 @@ namespace dmSpine
      * Copies one spine skin on a spine node to another spine skin on the same node.
      * This copies attachments and constraints from one skin to another.
      * This changes the skin for everything using the same spine scene.
-     * Nodes already wearing it can crash, unless [ref:gui.set_spine_skin] is called on each of them
-     * right after. To combine skins for a single node,
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments. To combine skins for a single node,
      * pass a list of skins to [ref:gui.set_spine_skin].
      * This function call does alter the recieving skin in runtime.
      * Copying a skin to another, setting the model to another skin
@@ -436,8 +434,7 @@ namespace dmSpine
     /*# clears a skin
      * Clears all attachments and constraints from a skin on a gui spine node
      * This changes the skin for everything using the same spine scene.
-     * Nodes already wearing it can crash, unless [ref:gui.set_spine_skin] is called on each of them
-     * right after.
+     * Call [ref:gui.set_spine_skin] again on each affected node to refresh its attachments.
      *
      * This function call does alter the recieving skin in runtime.
      * Clearing a skin, setting the model to another skin

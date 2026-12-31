@@ -27,58 +27,90 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_MESHATTACHMENT_H_
-#define SPINE_MESHATTACHMENT_H_
+#ifndef Spine_MeshAttachment_h
+#define Spine_MeshAttachment_h
 
-#include <spine/dll.h>
-#include <spine/Attachment.h>
-#include <spine/VertexAttachment.h>
-#include <spine/Atlas.h>
-#include <spine/Slot.h>
+#include <spine/Array.h>
+#include <spine/Color.h>
+#include <spine/HasRendererObject.h>
 #include <spine/Sequence.h>
+#include <spine/TextureRegion.h>
+#include <spine/VertexAttachment.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	/// Attachment that displays a texture region using a mesh.
+	class SP_API MeshAttachment : public VertexAttachment {
+		friend class SkeletonBinary;
+		friend class SkeletonJson;
+		friend class AtlasAttachmentLoader;
 
-typedef struct spMeshAttachment spMeshAttachment;
-struct spMeshAttachment {
-	spVertexAttachment super;
+		RTTI_DECL
 
-	void *rendererObject;
-	spTextureRegion *region;
-	spSequence *sequence;
+	public:
+		explicit MeshAttachment(const String &name, Sequence *sequence);
 
-	char *path;
+		virtual ~MeshAttachment();
 
-	float *regionUVs;
-	float *uvs;
+		using VertexAttachment::computeWorldVertices;
 
-	int trianglesCount;
-	unsigned short *triangles;
+		virtual void computeWorldVertices(Skeleton &skeleton, Slot &slot, size_t start, size_t count, float *worldVertices, size_t offset,
+										  size_t stride = 2) override;
 
-	spColor color;
+		Array<float> &getRegionUVs();
+		void setRegionUVs(Array<float> &inValue);
 
-	int hullLength;
+		Array<unsigned short> &getTriangles();
+		void setTriangles(Array<unsigned short> &inValue);
 
-	spMeshAttachment *parentMesh;
+		int getHullLength();
+		void setHullLength(int inValue);
 
-	/* Nonessential. */
-	int edgesCount;
-	unsigned short *edges;
-	float width, height;
-};
+		Sequence &getSequence();
 
-SP_API spMeshAttachment *spMeshAttachment_create(const char *name);
+		void updateSequence();
 
-SP_API void spMeshAttachment_updateRegion(spMeshAttachment *self);
+		const String &getPath();
+		void setPath(const String &inValue);
 
-SP_API void spMeshAttachment_setParentMesh(spMeshAttachment *self, spMeshAttachment *parentMesh);
+		Color &getColor();
 
-SP_API spMeshAttachment *spMeshAttachment_newLinkedMesh(spMeshAttachment *self);
+		/// The source mesh if this is a linked mesh, else NULL. A linked mesh shares the bones, vertices, regionUVs,
+		/// triangles, hullLength, edges, width, and height with the source mesh, but may have a different name or path,
+		/// and therefore a different texture region.
+		MeshAttachment *getSourceMesh();
+		void setSourceMesh(MeshAttachment *inValue);
 
-#ifdef __cplusplus
+		/// Vertex index pairs describing edges for controlling triangulation, or empty if nonessential data was not
+		/// exported. Mesh triangles do not cross edges. Triangulation is not performed at runtime.
+		Array<unsigned short> &getEdges();
+		void setEdges(Array<unsigned short> &inValue);
+
+		float getWidth();
+		void setWidth(float inValue);
+
+		float getHeight();
+		void setHeight(float inValue);
+
+		virtual Attachment &copy() override;
+
+		MeshAttachment &newLinkedMesh();
+
+		/// Computes UVs for a mesh attachment.
+		/// @param uvs Output array for the computed UVs, same length as regionUVs.
+		static void computeUVs(TextureRegion *region, Array<float> &regionUVs, Array<float> &uvs);
+
+	private:
+		Sequence *_sequence;
+		Array<float> _regionUVs;
+		Array<unsigned short> _triangles;
+		int _hullLength;
+		String _path;
+		Color _color;
+		MeshAttachment *_sourceMesh;
+
+		Array<unsigned short> _edges;
+		float _width, _height;
+	};
 }
-#endif
 
-#endif /* SPINE_MESHATTACHMENT_H_ */
+#endif /* Spine_MeshAttachment_h */

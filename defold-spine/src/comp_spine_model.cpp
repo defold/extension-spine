@@ -12,22 +12,22 @@
 
 #include "comp_spine_model.h"
 #include "res_spine_scene.h"
-
-extern "C" {
+#include "spine_skin_utils.h"
+#include "spine_ik.h"
 
 #include <spine/Animation.h>
 #include <spine/AnimationState.h>
 #include <spine/Attachment.h>
+#include <spine/BlendMode.h>
 #include <spine/Bone.h>
-#include <spine/MeshAttachment.h>
-#include <spine/RegionAttachment.h>
+#include <spine/BoneData.h>
+#include <spine/Event.h>
+#include <spine/EventData.h>
+#include <spine/IkConstraint.h>
 #include <spine/Skeleton.h>
-#include <spine/SkeletonBounds.h>
-#include <spine/SkeletonClipping.h>
+#include <spine/Skin.h>
 #include <spine/Slot.h>
-#include <spine/extension.h>
-
-} // extern C
+#include <spine/SlotData.h>
 
 #include <string.h> // memset
 
@@ -45,6 +45,7 @@ extern "C" {
 #include <gameobject/gameobject_ddf.h>
 
 #include <common/vertices.h>
+#include <common/spine_loader.h>
 #include "spine_gui_common.h"
 
 
@@ -78,7 +79,7 @@ namespace dmSpine
 
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params);
     static void DestroyComponent(struct SpineModelWorld* world, uint32_t index);
-    static void SpineEventListener(spAnimationState* state, spEventType type, spTrackEntry* entry, spEvent* event);
+    static void SpineEventListener(spine::AnimationState* state, spine::EventType type, spine::TrackEntry* entry, spine::Event* event, void* user_data);
     static void ForgetReplacedScriptValues(SpineModelComponent* component);
     static void RenderListDispatch(const dmRender::RenderListDispatchParams& params);
 
@@ -116,9 +117,6 @@ namespace dmSpine
         uint32_t m_OutIndexStart;
     };
 
-    // Frames a pass slot, or the cache table, stays allocated without being needed before it is released
-    static const uint32_t GEOMETRY_CACHE_IDLE_FRAMES = 60;
-
     struct SpineModelWorld
     {
         dmRender::HRenderContext                m_RenderContext;
@@ -126,7 +124,8 @@ namespace dmSpine
         dmObjectPool<SpineModelComponent*>      m_Components;
         dmArray<dmRender::RenderObject>         m_RenderObjects;
         dmArray<dmRender::RenderObject*>        m_RenderObjectOverflowBlocks;
-        dmArray<float>                           m_GeometryScratch;
+        dmSpine::GeometryContext                m_GeometryContext;
+        FrameMeshCache                          m_FrameMeshVertices;
         dmGraphics::HVertexDeclaration          m_VertexDeclaration;
         dmGraphics::HVertexBuffer               m_VertexBuffer;
         dmGraphics::HIndexBuffer                m_IndexBuffer;
@@ -134,19 +133,21 @@ namespace dmSpine
         // Geometry cache. Empty until a component is drawn by several dispatches in a frame.
         dmArray<SpineGeometryCacheEntry>        m_GeometryCache;        // Indexed by logical component pool index
         dmArray<SpinePendingCacheHit>           m_PendingCacheHits;     // Cache hits of the current dispatch
-        dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached per-slot draw descriptors (inherit blend mode)
-        dmArray<uint8_t>                        m_PackedIndexBufferData;
+        dmArray<SpineIndexedDrawDesc>           m_FrameDrawDescData;    // Cached draw descriptors (inherit blend mode)
+        dmArray<uint16_t>                       m_Indices16;
         dmArray<SpineIndexedDrawDesc>           m_DrawDescBuffer;
-        dmArray<SpineIndexedDrawDesc>           m_MergedDrawDescBuffer;
         dmResource::HFactory                    m_Factory;
-        spSkeletonClipping*                     m_SkeletonClipper;
         uint32_t                                m_RenderObjectsInUse;
         uint32_t                                m_FrameId;              // Incremented once per frame in CompSpineModelRender
         uint32_t                                m_LastRepeatFrameId;    // Last frame a component was drawn by more than one dispatch
         uint32_t                                m_PassIndex;            // Current dispatch slot within the frame
         uint32_t                                m_UploadSerial;         // Incremented for every vertex upload, identifies the contents of m_VertexBuffer
+        uint32_t                                m_BatchedModelCount;    // Models processed through the current batch
+        uint32_t                                m_VertexGrowthBatches;  // Batches that outgrew the vertex buffer in this dispatch
         uint8_t                                 m_Is16BitIndex : 1;
         uint8_t                                 m_PassReferenced : 1;   // Cache entries point into the current pass, so it must be kept for the frame
+        uint8_t                                 m_BufferOverflow : 1;
+        uint8_t                                 m_UpdatePending : 1;    // Late update ran since the last render submission
     };
 
     // The slot the current dispatch generates into
@@ -188,6 +189,7 @@ namespace dmSpine
         world->m_PassIndex = 0;
         world->m_UploadSerial = 0;
         world->m_PassReferenced = 0;
+        world->m_UpdatePending = 0;
         world->m_Passes.SetCapacity(1);
         world->m_Passes.Push(new SpinePassGeometry());
 
@@ -209,8 +211,6 @@ namespace dmSpine
         *params.m_World = world;
 
         dmResource::RegisterResourceReloadedCallback(context->m_Factory, ResourceReloadedCallback, world);
-
-        world->m_SkeletonClipper = spSkeletonClipping_create();
 
         return dmGameObject::CREATE_RESULT_OK;
     }
@@ -236,8 +236,6 @@ namespace dmSpine
 
         dmResource::UnregisterResourceReloadedCallback(((SpineModelContext*)params.m_Context)->m_Factory, ResourceReloadedCallback, world);
 
-        spSkeletonClipping_dispose(world->m_SkeletonClipper);
-
         delete world;
 
         return dmGameObject::CREATE_RESULT_OK;
@@ -252,6 +250,16 @@ namespace dmSpine
     static inline SpineSceneResource* GetSpineScene(const SpineModelComponent* component) {
         return component->m_SpineScene ? component->m_SpineScene : component->m_Resource->m_SpineScene;
     }
+    static inline SpineSceneData* GetSpineSceneData(const SpineModelComponent* component) {
+        return component->m_SceneData;
+    }
+
+    static void ClearIKTargetBindings(SpineModelComponent* component)
+    {
+        // An explicit scene switch discards both live and one-shot targets.
+        component->m_IKTargets.SetSize(0);
+        component->m_IKTargetPositions.SetSize(0);
+    }
 
     static void ReHash(SpineModelComponent* component)
     {
@@ -262,7 +270,7 @@ namespace dmSpine
         dmGameSystemDDF::SpineModelDesc* ddf = resource->m_Ddf;
         dmRender::HMaterial material = GetMaterial(component);
 
-        dmGameSystem::TextureSetResource* texture_set = GetSpineScene(component)->m_TextureSet;
+        dmGameSystem::TextureSetResource* texture_set = GetSpineSceneData(component)->m_TextureSet;
         dmHashInit32(&state, reverse);
         dmHashUpdateBuffer32(&state, &material, sizeof(material));
         dmHashUpdateBuffer32(&state, &texture_set, sizeof(texture_set));
@@ -273,13 +281,14 @@ namespace dmSpine
         component->m_ReHash = 0;
     }
 
-    static void SetTransformFromBone(dmGameObject::HInstance instance, const dmTransform::Transform& parent, const spBone* bone)
+    static void SetTransformFromBone(dmGameObject::HInstance instance, const dmTransform::Transform& parent, spine::Bone* bone)
     {
-        float radians = spBone_getWorldRotationX((spBone*)bone) * M_PI / 180.0f;
-        float sx = spBone_getWorldScaleX((spBone*)bone);
-        float sy = spBone_getWorldScaleY((spBone*)bone);
+        spine::BonePose& pose = bone->getAppliedPose();
+        float radians = pose.getWorldRotationX() * M_PI / 180.0f;
+        float sx = pose.getWorldScaleX();
+        float sy = pose.getWorldScaleY();
 
-        dmTransform::Transform local = dmTransform::Transform(  dmVMath::Vector3(bone->worldX, bone->worldY, 0),
+        dmTransform::Transform local = dmTransform::Transform(  dmVMath::Vector3(pose.getWorldX(), pose.getWorldY(), 0),
                                                                 dmVMath::Quat::rotationZ(radians),
                                                                 dmVMath::Vector3(sx, sy, 1));
 
@@ -293,6 +302,19 @@ namespace dmSpine
     static void DeleteGOBones(SpineModelComponent* component)
     {
         dmGameObject::HCollection collection = dmGameObject::GetCollection(component->m_Instance);
+        // Our own generated targets are known to be going away. Followers on
+        // other components resolve their target IDs during their next update.
+        for (uint32_t i = component->m_IKTargets.Size(); i > 0; --i)
+        {
+            for (uint32_t j = 0; j < component->m_BoneInstanceIds.Size(); ++j)
+            {
+                if (component->m_IKTargets[i - 1].m_TargetId == component->m_BoneInstanceIds[j])
+                {
+                    component->m_IKTargets.EraseSwap(i - 1);
+                    break;
+                }
+            }
+        }
         // Other components can have bone game objects under the same parent.
         // Resolve identifiers because recursive deletion may have freed their handles.
         for (uint32_t i = 0; i < component->m_BoneInstanceIds.Size(); ++i)
@@ -307,7 +329,7 @@ namespace dmSpine
         component->m_BoneNameToNodeInstanceIndex.Clear();
     }
 
-    static bool CreateGOBone(SpineModelComponent* component, dmGameObject::HCollection collection, dmGameObject::HInstance goparent, spBone* parent, spBone* bone, int indent)
+    static bool CreateGOBone(SpineModelComponent* component, dmGameObject::HCollection collection, dmGameObject::HInstance goparent, spine::Bone* parent, spine::Bone* bone, int indent)
     {
         dmGameObject::HInstance bone_instance = dmGameObject::New(collection, 0x0);
         if (!bone_instance)
@@ -340,7 +362,7 @@ namespace dmSpine
 
         SetTransformFromBone(bone_instance, component->m_Transform, bone);
 
-        dmhash_t name_hash = dmHashString64(bone->data->name);
+        dmhash_t name_hash = dmHashString64(bone->getData().getName().buffer());
         component->m_BoneNameToNodeInstanceIndex.Put(name_hash, component->m_BoneInstances.Size());
 
         component->m_BoneInstances.Push(bone_instance);
@@ -348,12 +370,13 @@ namespace dmSpine
         component->m_Bones.Push(bone);
 
         // Create the children
-        for (int n = 0; n < bone->childrenCount; ++n)
+        spine::Array<spine::Bone*>& children = bone->getChildren();
+        for (uint32_t n = 0; n < children.size(); ++n)
         {
             // Since I haven't figured out how to update the local transforms, we do it in world space
             // However, that means all bones are parented to the top game object
 
-            if (!CreateGOBone(component, collection, component->m_Instance, bone, bone->children[n], indent + 2))
+            if (!CreateGOBone(component, collection, component->m_Instance, bone, children[n], indent + 2))
             //if (!CreateGOBone(component, collection, bone_instance, bone, bone->children[n], indent + 2))
                 return false;
         }
@@ -362,21 +385,15 @@ namespace dmSpine
 
     static bool CreateGOBones(SpineModelWorld* world, SpineModelComponent* component)
     {
-        //dmGameObject::HCollection collection = dmGameObject::GetCollection(component->m_Instance);
+        spine::Skeleton* skeleton = component->m_SkeletonInstance;
 
-        SpineModelResource* spine_model = component->m_Resource;
-        //SpineSceneResource* spine_scene = spine_model->m_SpineScene;
-
-        spSkeleton* skeleton = component->m_SkeletonInstance;
-
-        component->m_Bones.SetCapacity(skeleton->bonesCount);
-        component->m_BoneInstances.SetCapacity(skeleton->bonesCount);
-        component->m_BoneInstanceIds.SetCapacity(skeleton->bonesCount);
-        if (component->m_BoneNameToNodeInstanceIndex.Capacity() < (uint32_t)skeleton->bonesCount)
-        {
-            component->m_BoneNameToNodeInstanceIndex.SetCapacity(skeleton->bonesCount);
-        }
-        if (!CreateGOBone(component, dmGameObject::GetCollection(component->m_Instance), component->m_Instance, 0, skeleton->root, 0))
+        uint32_t bone_count = (uint32_t)skeleton->getBones().size();
+        component->m_Bones.SetCapacity(bone_count);
+        component->m_BoneInstances.SetCapacity(bone_count);
+        component->m_BoneInstanceIds.SetCapacity(bone_count);
+        if (component->m_BoneNameToNodeInstanceIndex.Capacity() < bone_count)
+            component->m_BoneNameToNodeInstanceIndex.SetCapacity(bone_count);
+        if (!CreateGOBone(component, dmGameObject::GetCollection(component->m_Instance), component->m_Instance, 0, skeleton->getRootBone(), 0))
         {
             dmLogError("Failed to create bones");
             DeleteGOBones(component);
@@ -406,9 +423,8 @@ namespace dmSpine
 
     static inline uint32_t FindAnimationIndex(SpineModelComponent* component, dmhash_t animation)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-        uint32_t* index = spine_scene->m_AnimationNameToIndex.Get(animation);
+        SpineSceneData* scene_data = GetSpineSceneData(component);
+        uint32_t* index = scene_data->m_AnimationNameToIndex.Get(animation);
         return index ? *index : INVALID_ANIMATION_INDEX;
     }
 
@@ -438,93 +454,81 @@ namespace dmSpine
         return &component->m_AnimationTracks[track_index];
     }
 
-    static void DestroyDeferredCallbacks(SpineModelComponent* component)
-    {
-        for (uint32_t i = 0; i < component->m_DeferredCallbacks.Size(); ++i)
-        {
-            dmScript::DestroyCallback(component->m_DeferredCallbacks[i]);
-        }
-        component->m_DeferredCallbacks.SetSize(0);
-    }
-
-    static void DestroyOrDeferCallback(SpineModelComponent* component, dmScript::LuaCallbackInfo* callback)
-    {
-        if (!callback)
-            return;
-
-        // A callback can replace or cancel its own track while it is running. Keep
-        // its Lua userdata alive until RunTrackCallback() has finished teardown.
-        if (component->m_CallbackInvocationDepth == 0)
-        {
-            dmScript::DestroyCallback(callback);
-            return;
-        }
-
-        if (component->m_DeferredCallbacks.Full())
-        {
-            component->m_DeferredCallbacks.SetCapacity(component->m_DeferredCallbacks.Capacity() + 4);
-        }
-        component->m_DeferredCallbacks.Push(callback);
-    }
-
-    static void ClearCompletionCallback(SpineModelComponent* component, SpineAnimationTrack* track)
-    {
-        if (track->m_CallbackInfo)
-        {
-            dmScript::LuaCallbackInfo* callback = track->m_CallbackInfo;
-            track->m_CallbackInfo = 0x0;
-            DestroyOrDeferCallback(component, callback);
-        }
-    }
-
     static void RunComponentTrackCallback(SpineModelComponent* component, dmScript::LuaCallbackInfo* callback,
         const dmDDF::Descriptor* desc, const char* data, const dmMessage::URL* sender)
     {
-        ++component->m_CallbackInvocationDepth;
+        component->m_Callbacks.Begin();
         RunTrackCallback(callback, desc, data, sender);
-        assert(component->m_CallbackInvocationDepth > 0);
-        --component->m_CallbackInvocationDepth;
-
-        if (component->m_CallbackInvocationDepth == 0)
-        {
-            DestroyDeferredCallbacks(component);
-        }
+        component->m_Callbacks.End();
     }
 
-    // Remembers the current pose value as the one set from script
-    static void KeepScriptValue(SpineModelComponent* component, spProperty property, int index, float* pose, uint32_t count)
+    static spine::Property PropertyType(spine::PropertyId id)
     {
-        ScriptValue value;
-        value.m_PropertyId = ((spPropertyId) property << 32) | index;
-        value.m_Pose = pose;
-        value.m_Count = count;
-        memcpy(value.m_Value, pose, count * sizeof(float));
+        return (spine::Property)(id >> 32);
+    }
 
+    static void KeepScriptValue(SpineModelComponent* component, spine::Property property, int index, float x, float y = 0, float z = 0)
+    {
+        ScriptValue value = { ((spine::PropertyId)property << 32) | index, { x, y, z } };
         dmArray<ScriptValue>& values = component->m_ScriptValues;
         for (uint32_t i = 0; i < values.Size(); ++i)
         {
-            if (values[i].m_Pose == pose)
+            if (values[i].m_PropertyId == value.m_PropertyId)
             {
                 values[i] = value;
                 return;
             }
         }
-
         if (values.Full())
             values.OffsetCapacity(4);
         values.Push(value);
     }
 
-    // Forgets the values of a bone or a slot, or of all of them if the index is negative
-    static void ForgetScriptValues(SpineModelComponent* component, uint32_t properties, int index)
+    static void ForgetScriptValues(SpineModelComponent* component, spine::Property first, spine::Property second, int index)
     {
         dmArray<ScriptValue>& values = component->m_ScriptValues;
         for (uint32_t i = values.Size(); i > 0; --i)
         {
-            const spPropertyId id = values[i - 1].m_PropertyId;
-            if (((id >> 32) & properties) && (index < 0 || (int) (uint32_t) id == index))
+            spine::PropertyId id = values[i - 1].m_PropertyId;
+            spine::Property type = PropertyType(id);
+            if ((type == first || type == second) && (index < 0 || (uint32_t)id == (uint32_t)index))
                 values.EraseSwap(i - 1);
         }
+    }
+
+    static spine::MixFrom SetupMixFrom(spine::Timeline&, spine::MixFrom)
+    {
+        return spine::MixFrom_Setup;
+    }
+
+    // Defold supplies the base pose for additive translations, colors and IK.
+    // Spine selects the base independently for each scale and shear axis.
+    static spine::MixFrom AdditiveMixFrom(spine::Timeline& timeline, spine::MixFrom from)
+    {
+        spine::Array<spine::PropertyId>& ids = timeline.getPropertyIds();
+        if (ids.size() == 0)
+            return from;
+        switch (PropertyType(ids[0]))
+        {
+            case spine::Property_X:
+            case spine::Property_Y:
+            case spine::Property_Rgb:
+            case spine::Property_Alpha:
+            case spine::Property_IkConstraint:
+                return spine::MixFrom_Current;
+            default:
+                return from;
+        }
+    }
+
+    static void ClearAnimationTrackBindings(SpineModelComponent* component)
+    {
+        for (uint32_t i = 0; i < component->m_AnimationTracks.Size(); ++i)
+        {
+            component->m_Callbacks.Release(component->m_AnimationTracks[i].m_CallbackInfo);
+            component->m_AnimationTracks[i].m_AnimationInstance = 0;
+        }
+        component->m_AnimationTracks.SetSize(0);
     }
 
     static bool PlayAnimation(SpineModelComponent* component, dmhash_t animation_id, dmGameObject::Playback playback,
@@ -537,17 +541,17 @@ namespace dmSpine
             return false;
         }
 
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
+        SpineSceneData* scene_data = GetSpineSceneData(component);
 
-        int loop = IsLooping(playback);
-        if (index >= spine_scene->m_Skeleton->animationsCount)
+        bool loop = IsLooping(playback);
+        spine::Array<spine::Animation*>& animations = scene_data->m_Skeleton->getAnimations();
+        if (index >= animations.size())
         {
-            dmLogError("No animation index %u is too large. Number of animations are %u", index, spine_scene->m_Skeleton->animationsCount);
+            dmLogError("No animation index %u is too large. Number of animations are %u", index, (uint32_t)animations.size());
             return false;
         }
 
-        spAnimation* animation = spine_scene->m_Skeleton->animations[index];
+        spine::Animation* animation = animations[index];
 
         if (track_index < 0)
         {
@@ -555,24 +559,8 @@ namespace dmSpine
             return false;
         }
 
-        spMixBlend mixBlend;
-        switch (mix_blend) {
-            case dmGameSystemDDF::MixBlend::MIX_BLEND_SETUP:
-                mixBlend = SP_MIX_BLEND_SETUP;
-                break;
-            case dmGameSystemDDF::MixBlend::MIX_BLEND_FIRST:
-                mixBlend = SP_MIX_BLEND_FIRST;
-                break;
-            case dmGameSystemDDF::MixBlend::MIX_BLEND_REPLACE:
-                mixBlend = SP_MIX_BLEND_REPLACE;
-                break;
-            case dmGameSystemDDF::MixBlend::MIX_BLEND_ADD:
-                mixBlend = SP_MIX_BLEND_ADD;
-                break;
-            default:
-                mixBlend = SP_MIX_BLEND_REPLACE;
-                break;
-        }
+        // The bottom track always replaces.
+        bool additive = track_index > 0 && mix_blend == dmGameSystemDDF::MixBlend::MIX_BLEND_ADD;
 
         if (track_index >= component->m_AnimationTracks.Capacity())
         {
@@ -581,27 +569,32 @@ namespace dmSpine
 
         while (track_index >= component->m_AnimationTracks.Size())
         {
-            SpineAnimationTrack track;
-            track.m_AnimationInstance = nullptr;
-            track.m_CallbackInfo = 0x0;
+            SpineAnimationTrack track = {};
             component->m_AnimationTracks.Push(track);
         }
         SpineAnimationTrack& track = component->m_AnimationTracks[track_index];
 
-        ClearCompletionCallback(component, &track);
+        component->m_Callbacks.Release(track.m_CallbackInfo);
 
         track.m_AnimationId = animation_id;
-        track.m_AnimationInstance = spAnimationState_setAnimation(component->m_AnimationStateInstance, track_index, animation, loop);
+        track.m_AnimationInstance = &component->m_AnimationStateInstance->setAnimation(track_index, *animation, loop);
+        track.m_QueuedEntry = 0;
 
         track.m_Playback = playback;
-        track.m_AnimationInstance->timeScale = playback_rate;
-        track.m_AnimationInstance->reverse = IsReverse(playback);
-        track.m_AnimationInstance->mixDuration = blend_duration;
-        track.m_AnimationInstance->trackTime = dmMath::Clamp(offset, track.m_AnimationInstance->animationStart, track.m_AnimationInstance->animationEnd);
-        track.m_AnimationInstance->mixBlend = mixBlend;
-        track.m_AnimationInstance->alpha = alpha;
-        if (mixBlend == SP_MIX_BLEND_ADD)
+        track.m_AnimationInstance->setTimeScale(playback_rate);
+        track.m_AnimationInstance->setReverse(IsReverse(playback));
+        track.m_AnimationInstance->setMixDuration(blend_duration);
+        track.m_AnimationInstance->setTrackTime(dmMath::Clamp(offset,
+            track.m_AnimationInstance->getAnimationStart(), track.m_AnimationInstance->getAnimationEnd()));
+        track.m_AnimationInstance->setAdditive(additive);
+        track.m_AnimationInstance->setAlpha(alpha);
+        if (additive)
+        {
+            track.m_AnimationInstance->setMixFromOverride(AdditiveMixFrom);
             component->m_UsesAdditive = 1;
+        }
+        else if (track_index > 0 && mix_blend == dmGameSystemDDF::MIX_BLEND_SETUP)
+            track.m_AnimationInstance->setMixFromOverride(SetupMixFrom);
 
         track.m_CallbackInfo = 0x0;
         dmMessage::ResetURL(&track.m_Listener);
@@ -611,36 +604,41 @@ namespace dmSpine
 
     static bool SetupComponentFromScene(SpineModelWorld* world, SpineModelComponent* component, SpineSceneResource* spine_scene, bool create_bones, bool play_default_animation)
     {
-        component->m_SkeletonInstance = spSkeleton_create(spine_scene->m_Skeleton);
+        // A scene can be replaced after culling or between render.draw calls.
+        // Even an identical vertex count may now refer to a different pose.
+        component->m_Geometry.Invalidate();
+        component->m_SceneData = RetainSceneData(spine_scene);
+        SpineSceneData* scene_data = component->m_SceneData;
+        component->m_SkeletonInstance = NewModelSkeleton(*scene_data->m_Skeleton, component->m_SkeletonStorage);
         if (!component->m_SkeletonInstance)
         {
             dmLogError("Failed to create skeleton instance");
+            component->ReleaseInstance();
             return false;
         }
 
-        dmhash_t skin_id = dmHashString64(component->m_Resource->m_Ddf->m_Skin);
-        if (!SetSkin(spine_scene, component->m_SkeletonInstance, &component->m_Skin, &skin_id, 1, 0))
-        {
-            SetSkin(spine_scene, component->m_SkeletonInstance, &component->m_Skin, 0, 0, 0);
-        }
+        const char* skin_name = component->m_Resource->m_Ddf->m_Skin;
+        dmhash_t skin_id = skin_name && skin_name[0] ? dmHashString64(skin_name) : 0;
+        if (!SetSkin(component, &skin_id, 1, 0))
+            SetSkin(component, 0, 0, 0);
 
-        component->m_AnimationStateInstance = spAnimationState_create(spine_scene->m_AnimationStateData);
+        component->m_AnimationStateInstance = new spine::AnimationState(*scene_data->m_AnimationStateData);
         if (!component->m_AnimationStateInstance)
         {
             dmLogError("Failed to create animation state instance");
+            component->ReleaseInstance();
             return false;
         }
 
-        component->m_AnimationStateInstance->userData = component;
-        component->m_AnimationStateInstance->listener = SpineEventListener;
+        component->m_AnimationStateInstance->setListener(SpineEventListener, component);
 
         if (component->m_AnimationTracks.Capacity() < 8)
         {
             component->m_AnimationTracks.SetCapacity(8);
         }
 
-        spSkeleton_setToSetupPose(component->m_SkeletonInstance);
-        spSkeleton_updateWorldTransform(component->m_SkeletonInstance, SP_PHYSICS_UPDATE);
+        component->m_SkeletonInstance->setupPose();
+        component->m_SkeletonInstance->updateWorldTransform(spine::Physics_Update);
 
         if (create_bones)
         {
@@ -651,9 +649,10 @@ namespace dmSpine
             }
         }
 
-        if (play_default_animation)
+        const char* default_animation = component->m_Resource->m_Ddf->m_DefaultAnimation;
+        if (play_default_animation && default_animation && default_animation[0])
         {
-            dmhash_t animation_id = dmHashString64(component->m_Resource->m_Ddf->m_DefaultAnimation);
+            dmhash_t animation_id = dmHashString64(default_animation);
             PlayAnimation(component, animation_id, dmGameObject::PLAYBACK_LOOP_FORWARD, 0.0f,
                 component->m_Resource->m_Ddf->m_Offset, component->m_Resource->m_Ddf->m_PlaybackRate, 0, dmGameSystemDDF::MixBlend::MIX_BLEND_FIRST, 1.0f);
                 // TODO: Is the default playmode specified anywhere?
@@ -663,32 +662,15 @@ namespace dmSpine
         return true;
     }
 
-    // Destroys everything that refers to the skeleton data of the spine scene
-    static void DestroySpineState(SpineModelComponent* component)
-    {
-        // The listener is called when the animation state is destroyed, and must not look at the animations by then
-        component->m_ScriptValues.SetSize(0);
-        if (component->m_AnimationStateInstance)
-            spAnimationState_dispose(component->m_AnimationStateInstance);
-        component->m_AnimationStateInstance = 0;
-        if (component->m_SkeletonInstance)
-            spSkeleton_dispose(component->m_SkeletonInstance);
-        component->m_SkeletonInstance = 0;
-        ReleaseSkin(&component->m_Skin);
-        component->m_AnimationTracks.SetSize(0);
-        component->m_IKTargets.SetSize(0);
-        component->m_IKTargetPositions.SetSize(0);
-    }
-
     static void CancelTrackAnimation(SpineModelComponent* component, int32_t track_index)
     {
         SpineAnimationTrack* track = GetTrackFromIndex(component, track_index);
         if (!track || !track->m_AnimationInstance)
             return;
 
-        spAnimationState_clearTrack(component->m_AnimationStateInstance, track->m_AnimationInstance->trackIndex);
+        component->m_AnimationStateInstance->clearTrack(track->m_AnimationInstance->getTrackIndex());
 
-        ClearCompletionCallback(component, track);
+        component->m_Callbacks.Release(track->m_CallbackInfo);
         track->m_AnimationInstance = nullptr;
     }
 
@@ -716,9 +698,9 @@ namespace dmSpine
         return false;
     }
 
-    static void SendAnimationDone(SpineModelComponent* component, const spAnimationState* state, const spTrackEntry* entry, const spEvent* event)
+    static void SendAnimationDone(SpineModelComponent* component, spine::AnimationState* state, spine::TrackEntry* entry, spine::Event* event)
     {
-        SpineAnimationTrack& track = component->m_AnimationTracks[entry->trackIndex];
+        SpineAnimationTrack& track = component->m_AnimationTracks[entry->getTrackIndex()];
 
         dmMessage::URL sender;
         dmMessage::URL receiver = track.m_Listener;
@@ -730,23 +712,18 @@ namespace dmSpine
         }
 
         dmGameSystemDDF::SpineAnimationDone message;
-        message.m_AnimationId = dmHashString64(entry->animation->name);
+        message.m_AnimationId = dmHashString64(entry->getAnimation().getName().buffer());
         message.m_Playback    = track.m_Playback;
-        message.m_Track       = entry->trackIndex + 1;
+        message.m_Track       = entry->getTrackIndex() + 1;
 
         if (track.m_CallbackInfo)
         {
-            uint32_t id = track.m_CallbackId;
-            RunComponentTrackCallback(component, track.m_CallbackInfo, dmGameSystemDDF::SpineAnimationDone::m_DDFDescriptor, (const char*)&message, &sender);
-            // If, in a Lua callback, the user calls spine.play_anim(),
-            // it will destroy the current callback and create a new one (if specified).
-            // Therefore, we need to check whether we are going to remove the same callback
-            // that we are running. If not, it has already been removed.
-            if (id == track.m_CallbackId)
-            {
-                ClearCompletionCallback(component, &track);
-            }
-
+            // Lua may reload the scene or start another animation. The finished
+            // callback belongs to this invocation, never to the restored track.
+            dmScript::LuaCallbackInfo* callback = track.m_CallbackInfo;
+            track.m_CallbackInfo = 0;
+            RunComponentTrackCallback(component, callback, dmGameSystemDDF::SpineAnimationDone::m_DDFDescriptor, (const char*)&message, &sender);
+            component->m_Callbacks.Release(callback);
         }
         else
         {
@@ -758,9 +735,9 @@ namespace dmSpine
         }
     }
 
-    static void SendSpineEvent(SpineModelComponent* component, const spAnimationState* state, const spTrackEntry* entry, const spEvent* event)
+    static void SendSpineEvent(SpineModelComponent* component, spine::AnimationState* state, spine::TrackEntry* entry, spine::Event* event)
     {
-        SpineAnimationTrack& track = component->m_AnimationTracks[entry->trackIndex];
+        SpineAnimationTrack& track = component->m_AnimationTracks[entry->getTrackIndex()];
 
         dmMessage::URL sender;
         dmMessage::URL receiver = track.m_Listener;
@@ -778,16 +755,17 @@ namespace dmSpine
         }
 
         dmGameSystemDDF::SpineEvent message;
-        message.m_AnimationId = dmHashString64(entry->animation->name);
-        message.m_EventId     = dmHashString64(event->data->name);
+        message.m_AnimationId = dmHashString64(entry->getAnimation().getName().buffer());
+        message.m_EventId     = dmHashString64(event->getData().getName().buffer());
         message.m_BlendWeight = 0.0f;//keyframe_event->m_BlendWeight;
-        message.m_T           = event->time;
-        message.m_Integer     = event->intValue;
-        message.m_Float       = event->floatValue;
-        message.m_String      = dmHashString64(event->stringValue?event->stringValue:"");
+        message.m_T           = event->getTime();
+        message.m_Integer     = event->getInt();
+        message.m_Float       = event->getFloat();
+        const char* event_string = event->getString().buffer();
+        message.m_String      = dmHashString64(event_string ? event_string : "");
         message.m_Node.m_Ref  = 0;
         message.m_Node.m_ContextTableRef = 0;
-        message.m_Track       = entry->trackIndex + 1;
+        message.m_Track       = entry->getTrackIndex() + 1;
 
         if (track.m_CallbackInfo)
         {
@@ -798,72 +776,42 @@ namespace dmSpine
             dmGameObject::Result result = dmGameObject::PostDDF(&message, &sender, &receiver, 0, false);
             if (result != dmGameObject::RESULT_OK)
             {
-                dmLogError("Could not send animation event '%s' from animation '%s' to listener: %d", entry->animation->name, event->data->name, result);
+                dmLogError("Could not send animation event '%s' from animation '%s' to listener: %d",
+                    entry->getAnimation().getName().buffer(), event->getData().getName().buffer(), result);
             }
         }
     }
 
-    static void SpineEventListener(spAnimationState* state, spEventType type, spTrackEntry* entry, spEvent* event)
+    static void SpineEventListener(spine::AnimationState* state, spine::EventType type, spine::TrackEntry* entry, spine::Event* event, void* user_data)
     {
-        SpineModelComponent* component = (SpineModelComponent*)state->userData;
+        SpineModelComponent* component = (SpineModelComponent*)user_data;
 
         // The callbacks can change the tracks and the script values, so this can't wait until the animations are applied
         ForgetReplacedScriptValues(component);
 
-        // Events are explained here: http://esotericsoftware.com/spine-api-reference#AnimationStateListener
+        // A Lua callback can replace or cancel this track while Spine is
+        // draining events queued for the previous entry in the same frame.
+        SpineAnimationTrack* track = GetTrackFromIndex(component, entry->getTrackIndex());
+        if (!AcceptTrackEvent(track, entry, type))
+            return;
+
         switch (type)
         {
-            // case SP_ANIMATION_START:
-            // {
-            //     printf("Animation %s started on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
-            // case SP_ANIMATION_INTERRUPT:
-            // {
-            //     printf("Animation %s interrupted on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
-            // case SP_ANIMATION_END:
-            // {
-            //     printf("Animation %s ended on track %i\n", entry->animation->name, entry->trackIndex);
-            //     break;
-            // }
-            case SP_ANIMATION_COMPLETE:
+            case spine::EventType_Complete:
             {
-                if (entry->mixingTo != 0)
-                {
-                    // While mixing, the previous animation completed.
-                    // The problem is that the track is already owned by the new animation, and we
-                    // cannot call the previous callback (as we haven't stored it)
-                    return;
-                }
-
-                SpineAnimationTrack& track = component->m_AnimationTracks[entry->trackIndex];
-
-                // Should we look at the looping state?
-                if (!IsLooping(track.m_Playback))
-                {
-                    // We only send the event if it's not looping (same behavior as before)
+                if (!IsLooping(track->m_Playback))
                     SendAnimationDone(component, state, entry, event);
-                }
 
-                if (IsPingPong(track.m_Playback))
-                {
-                    track.m_AnimationInstance->reverse = !track.m_AnimationInstance->reverse;
-                }
+                track = GetTrackFromIndex(component, entry->getTrackIndex());
+                if (AcceptTrackEvent(track, entry, type) && IsPingPong(track->m_Playback))
+                    track->m_AnimationInstance->setReverse(!track->m_AnimationInstance->getReverse());
                 break;
             }
-            case SP_ANIMATION_DISPOSE:
-            {
-                SpineAnimationTrack* track = GetTrackFromIndex(component, entry->trackIndex);
-                if (track && track->m_AnimationInstance == entry)
-                {
-                    ClearCompletionCallback(component, track);
-                    track->m_AnimationInstance = nullptr;
-                }
+            case spine::EventType_Dispose:
+                component->m_Callbacks.Release(track->m_CallbackInfo);
+                track->m_AnimationInstance = nullptr;
                 break;
-            }
-            case SP_ANIMATION_EVENT:
+            case spine::EventType_Event:
                 SendSpineEvent(component, state, entry, event);
                 break;
             default:
@@ -928,32 +876,29 @@ namespace dmSpine
             memset(&world->m_GeometryCache[index], 0, sizeof(SpineGeometryCacheEntry));
         }
         DeleteGOBones(component);
-        assert(component->m_CallbackInvocationDepth == 0);
-        for (uint32_t i = 0; i < component->m_AnimationTracks.Size(); ++i)
-        {
-            ClearCompletionCallback(component, &component->m_AnimationTracks[i]);
-        }
-        DestroyDeferredCallbacks(component);
+        ClearAnimationTrackBindings(component);
         // If we're going to use memset, then we should explicitly clear pose and instance arrays.
         component->m_BoneInstances.SetCapacity(0);
         component->m_BoneInstanceIds.SetCapacity(0);
         component->m_AnimationTracks.SetCapacity(0);
-        component->m_DeferredCallbacks.SetCapacity(0);
         component->m_ScriptValues.SetCapacity(0);
         if (component->m_Material)
         {
             dmResource::Release(world->m_Factory, (void*)component->m_Material);
-        }
-        if (component->m_SpineScene)
-        {
-            dmResource::Release(world->m_Factory, (void*)component->m_SpineScene);
         }
         if (component->m_RenderConstants)
         {
             dmGameSystem::DestroyRenderConstants(component->m_RenderConstants);
         }
 
-        DestroySpineState(component);
+        ClearIKTargetBindings(component);
+        component->ReleaseInstance();
+        // Skeleton and AnimationState reference data in the scene resource, so
+        // release an overridden scene only after destroying those instances.
+        if (component->m_SpineScene)
+        {
+            dmResource::Release(world->m_Factory, (void*)component->m_SpineScene);
+        }
 
         delete component;
         world->m_Components.Free(index, true);
@@ -977,7 +922,7 @@ namespace dmSpine
         DM_PROPERTY_ADD_U32(rmtp_SpineBones, size);
         for (uint32_t n = 0; n < size; ++n)
         {
-            spBone* bone = component->m_Bones[n];
+            spine::Bone* bone = component->m_Bones[n];
 
             dmGameObject::HInstance bone_instance = component->m_BoneInstances[n];
             SetTransformFromBone(bone_instance, component->m_Transform, bone);
@@ -995,181 +940,147 @@ namespace dmSpine
         return dmGameObject::CREATE_RESULT_OK;
     }
 
-    static bool HasProperty(const spTimeline* timeline, spPropertyId id)
+    static void RestoreScriptValue(spine::Skeleton& skeleton, const ScriptValue& value)
     {
-        for (int i = 0; i < timeline->propertyIdsCount; ++i)
+        uint32_t index = (uint32_t)value.m_PropertyId;
+        switch (PropertyType(value.m_PropertyId))
         {
-            if (timeline->propertyIds[i] == id)
-                return true;
-        }
-        return false;
-    }
-
-    static void ResetTimelineProperties(spSkeleton* skeleton, spTimeline* timeline)
-    {
-        switch (timeline->type)
-        {
-            // These are set, not added
-            case SP_TIMELINE_ATTACHMENT:
-            case SP_TIMELINE_DRAWORDER:
-            case SP_TIMELINE_EVENT:
-            case SP_TIMELINE_SEQUENCE:
-            case SP_TIMELINE_INHERIT:
+            case spine::Property_X:
+                skeleton.getBones()[index]->getPose().setX(value.m_Value[0]);
                 break;
-
-            // The bend direction, compress and stretch are set too, only the rest is added
-            case SP_TIMELINE_IKCONSTRAINT:
+            case spine::Property_Y:
+                skeleton.getBones()[index]->getPose().setY(value.m_Value[0]);
+                break;
+            case spine::Property_Rgb:
             {
-                spIkConstraint* constraint = skeleton->ikConstraints[((spIkConstraintTimeline*) timeline)->ikConstraintIndex];
-                if (constraint->active)
-                {
-                    constraint->mix = constraint->data->mix;
-                    constraint->softness = constraint->data->softness;
-                }
+                spine::Color& color = skeleton.getSlots()[index]->getPose().getColor();
+                color.set(value.m_Value[0], value.m_Value[1], value.m_Value[2], color.a);
                 break;
             }
-
-            // A time before the first key gives the setup pose
+            case spine::Property_Alpha:
+                skeleton.getSlots()[index]->getPose().getColor().a = value.m_Value[0];
+                break;
             default:
-                spTimeline_apply(timeline, skeleton, -1.0f, -1.0f, 0, 0, 1.0f, SP_MIX_BLEND_SETUP, SP_MIX_DIRECTION_IN);
                 break;
         }
     }
 
-    // Additive animations add to the current pose, so whatever the tracks below don't key would pile up every frame.
-    // Returns only what the additive animations key to the setup pose, or to the value set from script.
-    // The tracks below then overwrite what they key.
+    // Reset just the channels that will mix from the current pose. A lower track
+    // can still replace any of them, including one axis of a translation.
     static void ResetAdditiveProperties(SpineModelComponent* component)
     {
-        const spAnimationState* state = component->m_AnimationStateInstance;
+        spine::Skeleton& skeleton = *component->m_SkeletonInstance;
+        spine::Array<spine::TrackEntry*>& tracks = component->m_AnimationStateInstance->getTracks();
         const dmArray<ScriptValue>& values = component->m_ScriptValues;
-        // The bottom track always replaces, whatever its mix blend is.
-        for (int i = 1; i < state->tracksCount; ++i)
+        for (size_t i = 1; i < tracks.size(); ++i)
         {
-            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
+            for (spine::TrackEntry* entry = tracks[i]; entry; entry = entry->getMixingFrom())
             {
-                // With zero alpha nothing has ever been added, so there is nothing to undo
-                if (entry->mixBlend != SP_MIX_BLEND_ADD || entry->alpha == 0.0f)
+                if (!entry->getAdditive() || entry->getAlpha() == 0.0f)
                     continue;
-
-                const spTimelineArray* timelines = entry->animation->timelines;
-                for (int t = 0; t < timelines->size; ++t)
+                spine::Array<spine::Timeline*>& timelines = entry->getAnimation().getTimelines();
+                for (size_t t = 0; t < timelines.size(); ++t)
                 {
-                    ResetTimelineProperties(component->m_SkeletonInstance, timelines->items[t]);
+                    spine::Timeline& timeline = *timelines[t];
+                    if (AdditiveMixFrom(timeline, spine::MixFrom_Setup) != spine::MixFrom_Current)
+                        continue;
+
+                    spine::Array<spine::PropertyId>& ids = timeline.getPropertyIds();
+                    if (PropertyType(ids[0]) == spine::Property_IkConstraint)
+                    {
+                        // Only the continuous channels blend. Preserve stretch and bend on mix-out.
+                        spine::IkConstraint* ik = static_cast<spine::IkConstraint*>(skeleton.getConstraints()[(uint32_t)ids[0]]);
+                        if (ik->isActive())
+                        {
+                            spine::IkConstraintPose& setup = ik->getData().getSetupPose();
+                            ik->getPose().setMix(setup.getMix());
+                            ik->getPose().setSoftness(setup.getSoftness());
+                        }
+                        continue;
+                    }
+                    timeline.apply(skeleton, -1, -1, 0, 1, spine::MixFrom_Setup, false, false, false);
                     for (uint32_t v = 0; v < values.Size(); ++v)
                     {
-                        if (HasProperty(timelines->items[t], values[v].m_PropertyId))
-                            memcpy(values[v].m_Pose, values[v].m_Value, values[v].m_Count * sizeof(float));
+                        if (ids.contains(values[v].m_PropertyId))
+                            RestoreScriptValue(skeleton, values[v]);
                     }
                 }
             }
         }
     }
 
-    // Whether the entry has just written to the property, instead of adding to it.
-    // Follows how spAnimationState_apply() selects the blend and the weight of a timeline.
-    static bool IsReplacedBy(const spTrackEntry* entry, spMixBlend blend, spPropertyId id)
+    static bool IsReplaced(spine::AnimationState& state, spine::Skeleton& skeleton, spine::PropertyId id)
     {
-        bool has_weight = entry->alpha != 0.0f;
-        if (const spTrackEntry* to = entry->mixingTo)
-        {
-            if (to->mixDuration != 0.0f)
-                blend = blend == SP_MIX_BLEND_FIRST ? blend : entry->mixBlend;
-            else if (blend == SP_MIX_BLEND_FIRST)
-                blend = SP_MIX_BLEND_SETUP;
-            has_weight = has_weight && to->interruptAlpha != 0.0f && to->mixTime < to->mixDuration;
-        }
-        else if (entry->mixingFrom && entry->mixDuration != 0.0f)
-        {
-            has_weight = has_weight && entry->mixTime != 0.0f;
-        }
-
-        if (blend == SP_MIX_BLEND_ADD)
+        uint32_t index = (uint32_t)id;
+        bool is_color = PropertyType(id) == spine::Property_Rgb || PropertyType(id) == spine::Property_Alpha;
+        spine::Bone& bone = is_color ? skeleton.getSlots()[index]->getBone() : *skeleton.getBones()[index];
+        if (!bone.isActive())
             return false;
 
-        float time = spTrackEntry_getAnimationTime((spTrackEntry*) entry);
-        if (entry->reverse)
-            time = entry->animation->duration - time;
-
-        const spTimelineArray* timelines = entry->animation->timelines;
-        for (int i = 0; i < timelines->size; ++i)
+        spine::Array<spine::TrackEntry*>& tracks = state.getTracks();
+        for (size_t i = 0; i < tracks.size(); ++i)
         {
-            if (!HasProperty(timelines->items[i], id))
-                continue;
-
-            // The first timeline to key a property blends from the setup pose, the subsequent ones have mode 0.
-            // Blending from the setup pose writes it even without weight, or before the first key.
-            if (entry->timelineMode->items[i] != 0 || blend == SP_MIX_BLEND_SETUP)
-                return true;
-            if (has_weight && (blend == SP_MIX_BLEND_FIRST || time >= timelines->items[i]->frames->items[0]))
-                return true;
-        }
-        return false;
-    }
-
-    static bool IsReplaced(const spAnimationState* state, const spSkeleton* skeleton, spPropertyId id)
-    {
-        // Inactive bones and their slots are not animated
-        const uint32_t index = (uint32_t) id;
-        const bool is_color = (id >> 32) & (SP_PROPERTY_RGB | SP_PROPERTY_ALPHA);
-        const spBone* bone = is_color ? skeleton->slots[index]->bone : skeleton->bones[index];
-        if (!bone->active)
-            return false;
-
-        for (int i = 0; i < state->tracksCount; ++i)
-        {
-            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
+            bool mixed_out = false;
+            for (spine::TrackEntry* entry = tracks[i]; entry; entry = entry->getMixingFrom())
             {
-                if (IsReplacedBy(entry, i == 0 ? SP_MIX_BLEND_FIRST : state->tracks[i]->mixBlend, id))
-                    return true;
+                // A completed interruption fades out every older entry, even
+                // when the interrupting animation has no key for this property.
+                spine::TrackEntry* to = entry->getMixingTo();
+                if (to && to->getMixTime() >= to->getMixDuration())
+                    mixed_out = true;
+
+                // Use the animation's property lookup to skip unkeyed script values.
+                if (entry->getAdditive() || entry->getDelay() > 0 || !entry->getAnimation().hasTimeline(id))
+                    continue;
+
+                bool has_weight = !mixed_out && entry->getAlpha() != 0.0f;
+                if (entry->getMixingFrom() && entry->getMixDuration() != 0.0f)
+                    has_weight = has_weight && entry->getMixTime() != 0.0f;
+                float time = entry->getAnimationTime();
+                if (entry->getReverse())
+                    time = entry->getAnimation().getDuration() - time;
+
+                spine::Array<spine::Timeline*>& timelines = entry->getAnimation().getTimelines();
+                for (size_t t = 0; t < timelines.size(); ++t)
+                {
+                    int property_index = timelines[t]->getPropertyIds().indexOf(id);
+                    if (property_index < 0)
+                        continue;
+                    spine::MixFrom from = entry->getTimelineMixFrom(t, property_index);
+                    // The first owner writes setup even with zero weight or before its first key.
+                    if (from == spine::MixFrom_Setup || (has_weight && (from == spine::MixFrom_First || time >= timelines[t]->getFrames()[0])))
+                        return true;
+                }
             }
         }
         return false;
     }
 
-    // The high 32 bits of each Spine property ID identify the property type.
-    // Outgoing animations can still write the setup pose during mix-out.
-    static uint32_t GetKeyedPropertyMask(const spAnimationState* state)
-    {
-        uint32_t mask = 0;
-        for (int i = 0; i < state->tracksCount; ++i)
-        {
-            for (const spTrackEntry* entry = state->tracks[i]; entry; entry = entry->mixingFrom)
-            {
-                const spPropertyIdArray* ids = entry->animation->timelineIds;
-                for (int j = 0; j < ids->size; ++j)
-                    mask |= (uint32_t) (ids->items[j] >> 32);
-            }
-        }
-        return mask;
-    }
-
-    // Once an animation replaces a value set from script, it does so for good.
-    // Does nothing if the values have already been checked since the animations were last applied.
     static void ForgetReplacedScriptValues(SpineModelComponent* component)
     {
         if (!component->m_CheckScriptValues)
             return;
         component->m_CheckScriptValues = 0;
-
         dmArray<ScriptValue>& values = component->m_ScriptValues;
-        if (values.Empty())
-            return;
-
-        // Skip the per-value timeline scan for property types no animation keys.
-        const spAnimationState* state = component->m_AnimationStateInstance;
-        const uint32_t mask = GetKeyedPropertyMask(state);
         for (uint32_t i = values.Size(); i > 0; --i)
         {
-            const spPropertyId id = values[i - 1].m_PropertyId;
-            if (((id >> 32) & mask) && IsReplaced(state, component->m_SkeletonInstance, id))
+            if (IsReplaced(*component->m_AnimationStateInstance, *component->m_SkeletonInstance, values[i - 1].m_PropertyId))
                 values.EraseSwap(i - 1);
         }
     }
 
-    static void ApplyIKTargets(SpineModelComponent* component)
+    static void ApplyAnimations(SpineModelComponent* component)
     {
-        uint32_t count = component->m_IKTargetPositions.Size();
+        if (component->m_UsesAdditive)
+            ResetAdditiveProperties(component);
+        component->m_CheckScriptValues = !component->m_ScriptValues.Empty();
+        component->ApplyAnimationState(component->m_AnimationTracks);
+        ForgetReplacedScriptValues(component);
+    }
+
+    static void ApplyIKTargets(SpineModelComponent* component, bool consume_positions)
+    {
+        uint32_t count = consume_positions ? component->m_IKTargetPositions.Size() : 0;
         uint32_t instance_count = component->m_IKTargets.Size();
         if (count == 0 && instance_count == 0)
             return;
@@ -1182,26 +1093,67 @@ namespace dmSpine
             const IKTarget& target = component->m_IKTargetPositions[i];
             dmVMath::Vector3 model_pos = (dmVMath::Vector3)dmTransform::Apply(world_to_model, target.m_Position);
 
-            target.m_Constraint->target->x = model_pos.getX();
-            target.m_Constraint->target->y = model_pos.getY();
-            const int index = target.m_Constraint->target->data->index;
-            KeepScriptValue(component, SP_PROPERTY_X, index, &target.m_Constraint->target->x, 1);
-            KeepScriptValue(component, SP_PROPERTY_Y, index, &target.m_Constraint->target->y, 1);
+            target.m_Constraint->getTarget().getPose().setPosition(model_pos.getX(), model_pos.getY());
+            int index = target.m_Constraint->getTarget().getData().getIndex();
+            KeepScriptValue(component, spine::Property_X, index, model_pos.getX());
+            KeepScriptValue(component, spine::Property_Y, index, model_pos.getY());
         }
-        component->m_IKTargetPositions.SetSize(0);
+        if (count)
+            component->m_IKTargetPositions.SetSize(0);
 
-        for (uint32_t i = 0; i < instance_count; ++i)
+        if (!instance_count)
+            return;
+
+        dmGameObject::HCollection collection = dmGameObject::GetCollection(component->m_Instance);
+        for (uint32_t i = 0; i < component->m_IKTargets.Size();)
         {
             const IKTarget& target = component->m_IKTargets[i];
+            // Another model can rebuild its generated bones without reloading this one.
+            dmGameObject::HInstance instance = dmGameObject::GetInstanceFromIdentifier(collection, target.m_TargetId);
+            if (!instance)
+            {
+                component->m_IKTargets.EraseSwap(i);
+                continue;
+            }
 
-            dmVMath::Vector3 model_pos = (dmVMath::Vector3)dmTransform::Apply(world_to_model, dmGameObject::GetWorldPosition(target.m_Target));
+            dmVMath::Vector3 model_pos = (dmVMath::Vector3)dmTransform::Apply(world_to_model, dmGameObject::GetWorldPosition(instance));
 
-            target.m_Constraint->target->x = model_pos.getX();
-            target.m_Constraint->target->y = model_pos.getY();
-            ForgetScriptValues(component, SP_PROPERTY_X | SP_PROPERTY_Y, target.m_Constraint->target->data->index);
+            target.m_Constraint->getTarget().getPose().setPosition(model_pos.getX(), model_pos.getY());
+            int index = target.m_Constraint->getTarget().getData().getIndex();
+            ForgetScriptValues(component, spine::Property_X, spine::Property_Y, index);
+            ++i;
         }
     }
 
+
+    static bool BeginModelUpdate(SpineModelWorld* world)
+    {
+        // We only know a render was skipped when another update arrives.
+        // Defer bounds until rendering resumes, but keep advancing the pose.
+        const bool update_bounds = !world->m_UpdatePending;
+        world->m_UpdatePending = 1;
+        world->m_FrameMeshVertices.BeginFrame();
+        return update_bounds;
+    }
+
+    static void UpdateWorldTransformAndBounds(SpineModelWorld* world, SpineModelComponent& component, float dt, bool update_bounds)
+    {
+        spine::Skeleton* skeleton = component.m_SkeletonInstance;
+        skeleton->update(dt);
+        skeleton->updateWorldTransform(spine::Physics_Update);
+
+        if (!update_bounds)
+        {
+            component.m_Geometry.Invalidate();
+            return;
+        }
+
+        // Visit the bones and slots again while the pose is still hot. The
+        // frame ID advances at render submission, so it names the last draw.
+        GetModelBounds(skeleton, component.m_Bounds, world->m_GeometryContext.m_Positions,
+                       world->m_FrameMeshVertices, component.m_Geometry, world->m_FrameId);
+        component.m_Geometry.m_BoundsValid = true;
+    }
 
     dmGameObject::UpdateResult CompSpineModelLateUpdate(const dmGameObject::ComponentsUpdateParams& params, dmGameObject::ComponentsUpdateResult& update_result)
     {
@@ -1212,6 +1164,7 @@ namespace dmSpine
         dmArray<SpineModelComponent*>& components = world->m_Components.GetRawObjects();
         const uint32_t count = components.Size();
         DM_PROPERTY_ADD_U32(rmtp_SpineComponents, count);
+        const bool update_bounds = BeginModelUpdate(world);
         bool transforms_updated = false;
         for (uint32_t i = 0; i < count; ++i)
         {
@@ -1236,17 +1189,14 @@ namespace dmSpine
             }
 
             // docs: http://esotericsoftware.com/spine-runtime-skeletons
-            spAnimationState_update(component.m_AnimationStateInstance, dt);
-            if (component.m_UsesAdditive)
-                ResetAdditiveProperties(&component);
-            component.m_CheckScriptValues = 1;
-            spAnimationState_apply(component.m_AnimationStateInstance, component.m_SkeletonInstance);
-            ForgetReplacedScriptValues(&component);
+            UpdatePlayback(*component.m_AnimationStateInstance, dt);
+            ApplyAnimations(&component);
+            if (!component.m_SkeletonInstance)
+                continue;
 
-            ApplyIKTargets(&component);
+            ApplyIKTargets(&component, true);
 
-            spSkeleton_update(component.m_SkeletonInstance, dt);
-            spSkeleton_updateWorldTransform(component.m_SkeletonInstance, SP_PHYSICS_UPDATE);
+            UpdateWorldTransformAndBounds(world, component, dt, update_bounds);
 
             // Update the game world objects
             transforms_updated |= UpdateBones(&component);
@@ -1287,17 +1237,17 @@ namespace dmSpine
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static inline dmGameSystemDDF::SpineModelDesc::BlendMode SpineBlendModeToRenderBlendMode(spBlendMode sp_blend_mode)
+    static inline dmGameSystemDDF::SpineModelDesc::BlendMode SpineBlendModeToRenderBlendMode(spine::BlendMode spine_blend_mode)
     {
-        switch(sp_blend_mode)
+        switch(spine_blend_mode)
         {
-            case SP_BLEND_MODE_NORMAL:
+            case spine::BlendMode_Normal:
                 return dmGameSystemDDF::SpineModelDesc::BLEND_MODE_ALPHA;
-            case SP_BLEND_MODE_ADDITIVE:
+            case spine::BlendMode_Additive:
                 return dmGameSystemDDF::SpineModelDesc::BLEND_MODE_ADD;
-            case SP_BLEND_MODE_MULTIPLY:
+            case spine::BlendMode_Multiply:
                 return dmGameSystemDDF::SpineModelDesc::BLEND_MODE_MULT;
-            case SP_BLEND_MODE_SCREEN:
+            case spine::BlendMode_Screen:
                 return dmGameSystemDDF::SpineModelDesc::BLEND_MODE_SCREEN;
             default:break;
         }
@@ -1314,36 +1264,25 @@ namespace dmSpine
         return world->m_Is16BitIndex ? dmGraphics::TYPE_UNSIGNED_SHORT : dmGraphics::TYPE_UNSIGNED_INT;
     }
 
-    static void PackIndexBufferData(SpineModelWorld* world)
+    static const void* GetIndexBufferData(SpineModelWorld* world)
     {
         const dmArray<uint32_t>& indices = CurrentPass(world)->m_Indices;
-        uint32_t index_count = indices.Size();
-        uint32_t index_data_size = index_count * GetIndexTypeSize(world);
-        if (world->m_PackedIndexBufferData.Capacity() < index_data_size)
-        {
-            uint32_t new_capacity = dmMath::Max(index_data_size, dmMath::Max(64U, world->m_PackedIndexBufferData.Capacity() * 2));
-            world->m_PackedIndexBufferData.SetCapacity(new_capacity);
-        }
-        world->m_PackedIndexBufferData.SetSize(index_data_size);
+        if (!world->m_Is16BitIndex)
+            return indices.Begin();
 
-        if (index_data_size == 0)
+        // The pass retains its absolute 32-bit indices for subsequent draws.
+        dmArray<uint16_t>& packed = world->m_Indices16;
+        packed.SetSize(0);
+        if (!EnsureArrayFitsNumberGeometric(packed, indices.Size()))
         {
-            return;
+            return 0;
         }
-
-        if (world->m_Is16BitIndex)
+        for (uint32_t i = 0; i < indices.Size(); ++i)
         {
-            uint16_t* packed_indices = (uint16_t*)world->m_PackedIndexBufferData.Begin();
-            for (uint32_t i = 0; i < index_count; ++i)
-            {
-                assert(indices[i] <= 0xFFFF);
-                packed_indices[i] = (uint16_t)indices[i];
-            }
+            assert(indices[i] <= 0xFFFF);
+            packed[i] = (uint16_t)indices[i];
         }
-        else
-        {
-            memcpy(world->m_PackedIndexBufferData.Begin(), indices.Begin(), index_data_size);
-        }
+        return packed.Begin();
     }
 
     // Render object submission and storage:
@@ -1488,7 +1427,11 @@ namespace dmSpine
     template <typename T>
     static T* AppendArray(dmArray<T>& dst, const T* src, uint32_t count)
     {
-        uint32_t start = EnsureArrayFitsNumberGeometric(dst, count);
+        const uint32_t start = dst.Size();
+        if (!EnsureArrayFitsNumberGeometric(dst, count))
+        {
+            return 0;
+        }
         if (count)
         {
             memcpy(dst.Begin() + start, src, sizeof(T) * count);
@@ -1499,12 +1442,13 @@ namespace dmSpine
     // Called once per frame, before any dispatch
     static void BeginFrame(SpineModelWorld* world)
     {
+        world->m_UpdatePending = 0;
         // Invalidates the geometry cache entries. 0 is reserved for "never".
         if (++world->m_FrameId == 0)
         {
             // After 2^32 frames, old entries would look valid again
             world->m_FrameId = 1;
-            world->m_GeometryCache.SetCapacity(0);
+            world->m_GeometryCache.SetSize(0);
         }
 
         world->m_PassIndex = 0;
@@ -1518,7 +1462,9 @@ namespace dmSpine
             delete world->m_Passes.Back();
             world->m_Passes.Pop();
         }
-        if (!world->m_GeometryCache.Empty() && world->m_FrameId - world->m_LastRepeatFrameId > GEOMETRY_CACHE_IDLE_FRAMES)
+        // A rejected dispatch can leave an empty cache with all three
+        // allocations still reserved, even if no model ever repeats again.
+        if (world->m_GeometryCache.Capacity() && world->m_FrameId - world->m_LastRepeatFrameId > GEOMETRY_CACHE_IDLE_FRAMES)
         {
             world->m_GeometryCache.SetCapacity(0);
             world->m_PendingCacheHits.SetCapacity(0);
@@ -1534,6 +1480,8 @@ namespace dmSpine
     // Called on RENDER_LIST_OPERATION_BEGIN: selects the slot the dispatch generates into
     static void BeginPass(SpineModelWorld* world)
     {
+        world->m_BatchedModelCount = 0;
+        world->m_VertexGrowthBatches = 0;
         if (world->m_PassReferenced)
         {
             world->m_PassIndex++; // Cache entries point into the previous pass: keep it for the rest of the frame
@@ -1563,7 +1511,8 @@ namespace dmSpine
         }
     }
 
-    // Fills the index ranges reserved by cache hits. Returns the number of vertices the indices refer to.
+    // Fills the index ranges reserved by cache hits. UINT32_MAX indicates
+    // that the combined upload cannot be represented in bytes.
     static uint32_t ResolveCacheHits(SpineModelWorld* world)
     {
         dmArray<dmSpine::SpineVertex>& vertices = CurrentPass(world)->m_Vertices;
@@ -1577,11 +1526,11 @@ namespace dmSpine
         // Unless that would need 32-bit indices where uploading only this dispatch's vertices would not.
         bool resident = vertices.Empty();
         uint32_t resident_vertex_end = 0;
-        uint32_t hit_vertex_count = 0;
-        for (uint32_t i = 0; resident && i < hit_count; ++i)
+        uint64_t hit_vertex_count = 0;
+        for (uint32_t i = 0; i < hit_count; ++i)
         {
             const SpineGeometryCacheEntry& entry = world->m_GeometryCache[world->m_PendingCacheHits[i].m_ComponentIndex];
-            resident = entry.m_GpuUpload == world->m_UploadSerial;
+            resident = resident && entry.m_GpuUpload == world->m_UploadSerial;
             resident_vertex_end = dmMath::Max(resident_vertex_end, entry.m_GpuVertexStart + entry.m_VertexCount);
             hit_vertex_count += entry.m_VertexCount;
         }
@@ -1600,6 +1549,20 @@ namespace dmSpine
 
         // Otherwise this dispatch uploads exactly the vertices it draws: copy the cached ones next to the newly generated ones.
         // The CPU copy is temporary, but the entries remember where it will be on the GPU, so later dispatches can reuse it.
+        const uint64_t required = vertices.Size() + hit_vertex_count;
+        if (hit_vertex_count > vertices.Remaining())
+        {
+            const uint32_t capacity = GetVertexCapacity(vertices.Capacity(), required, 0);
+            if (!capacity)
+            {
+                return UINT32_MAX;
+            }
+            vertices.SetCapacity(capacity);
+            if (vertices.Capacity() < required)
+            {
+                return UINT32_MAX;
+            }
+        }
         uint32_t next_upload = world->m_UploadSerial + 1;
         for (uint32_t i = 0; i < hit_count; ++i)
         {
@@ -1608,7 +1571,12 @@ namespace dmSpine
             assert(entry.m_Pass < world->m_PassIndex);
 
             uint32_t vertex_base = vertices.Size();
-            AppendArray(vertices, world->m_Passes[entry.m_Pass]->m_Vertices.Begin() + entry.m_VertexStart, entry.m_VertexCount);
+            if (entry.m_VertexCount)
+            {
+                vertices.SetSize(vertex_base + entry.m_VertexCount);
+                memcpy(vertices.Begin() + vertex_base, world->m_Passes[entry.m_Pass]->m_Vertices.Begin() + entry.m_VertexStart,
+                       sizeof(SpineVertex) * entry.m_VertexCount);
+            }
             WriteRebasedIndices(world, entry, hit.m_OutIndexStart, vertex_base);
 
             entry.m_GpuUpload      = next_upload;
@@ -1617,7 +1585,89 @@ namespace dmSpine
         return vertices.Size();
     }
 
-    static void RenderBatch(SpineModelWorld* world, dmRender::HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
+    struct VertexBatch
+    {
+        SpineModelWorld*           m_World;
+        dmRender::RenderListEntry* m_Entries;
+        uint32_t*                  m_Begin;
+        uint32_t*                  m_Current;
+        uint32_t*                  m_End;
+        uint32_t                   m_BatchStart;
+        uint32_t                   m_VertexStart;
+        bool                       m_InheritBlend;
+        bool                       m_Scanned;
+    };
+
+    // A repeat may still have to generate geometry. The first draw of a
+    // newly visible model doesn't cache it until the second view needs it.
+    static inline bool CanReuseGeometry(bool repeat, const SpineGeometryCacheEntry* entry, uint32_t frame, bool inherit_blend)
+    {
+        return repeat && entry && entry->m_FrameId == frame && (!inherit_blend || entry->m_HasDrawDescs);
+    }
+
+    static uint64_t EstimateBatchVertices(void* user_data, uint32_t required)
+    {
+        VertexBatch& batch = *(VertexBatch*)user_data;
+        if (!batch.m_Scanned)
+        {
+            batch.m_Scanned = true;
+            // Count the current model from its start, even if some of its
+            // slots have been written. Reserve actual cache hits separately.
+            uint64_t total = batch.m_VertexStart;
+            const uint32_t frame = batch.m_World->m_FrameId;
+            for (uint32_t* i = batch.m_Current; i != batch.m_End; ++i)
+            {
+                uint32_t index = (uint32_t)batch.m_Entries[*i].m_UserData;
+                const SpineModelComponent* component = batch.m_World->m_Components.Get(index);
+                const SpineGeometryCacheEntry* entry = batch.m_World->m_GeometryCache.Empty() ? 0 : &batch.m_World->m_GeometryCache[index];
+                if (i == batch.m_Current || !CanReuseGeometry(component->m_Geometry.IsRepeat(frame), entry, frame, batch.m_InheritBlend))
+                {
+                    total += CountUnclippedVertices(component->m_SkeletonInstance);
+                }
+            }
+
+            // A second allocation can just be a small final batch. If more
+            // batches need space, grow geometrically. Use the average model
+            // size to limit spare capacity near the end of the dispatch.
+            SpineModelWorld* world = batch.m_World;
+            ++world->m_VertexGrowthBatches;
+            const uint32_t model_count = world->m_Components.Size();
+            if (world->m_VertexGrowthBatches > 2 && world->m_BatchedModelCount < model_count)
+            {
+                const uint64_t doubled = (uint64_t)CurrentPass(world)->m_Vertices.Capacity() * 2;
+                if (total < doubled)
+                {
+                    const uint64_t projected = dmMath::Max(total, (uint64_t)required) * model_count / world->m_BatchedModelCount;
+                    return dmMath::Min(projected, doubled);
+                }
+            }
+            if (total >= required)
+            {
+                return total;
+            }
+        }
+
+        // Masks make the output size unknown. Grow geometrically early on.
+        // Once at least half the batch is complete, estimate the rest from
+        // emitted vertices without scanning a second time.
+        const uint32_t done = (uint32_t)(batch.m_Current - batch.m_Begin);
+        const uint32_t left = (uint32_t)(batch.m_End - batch.m_Current);
+        if (done < left)
+        {
+            if (!batch.m_BatchStart)
+            {
+                return 0;
+            }
+            // Double only what this batch has already written. The incoming
+            // slot is included in required and can be larger than the batch so far.
+            const uint64_t used = CurrentPass(batch.m_World)->m_Vertices.Size();
+            return dmMath::Max((uint64_t)required, used + (used - batch.m_BatchStart));
+        }
+        const uint64_t written = batch.m_VertexStart - batch.m_BatchStart;
+        return dmMath::Max((uint64_t)required, batch.m_VertexStart + written * left / done);
+    }
+
+    static bool RenderBatch(SpineModelWorld* world, dmRender::HRenderContext render_context, dmRender::RenderListEntry *buf, uint32_t* begin, uint32_t* end)
     {
         //DM_PROFILE(SpineModel, "RenderBatch");
 
@@ -1631,35 +1681,20 @@ namespace dmSpine
         SpinePassGeometry* pass                 = CurrentPass(world);
         dmArray<dmSpine::SpineVertex>& vertices = pass->m_Vertices;
         dmArray<uint32_t>& indices              = pass->m_Indices;
-        uint32_t index_start            = indices.Size();
-        uint32_t draw_desc_buffer_count = 0;
-
-        // This is a temporary scratch buffer just used for this batch call, so we make sure to reset it.
+        uint32_t index_start                    = indices.Size();
         world->m_DrawDescBuffer.SetSize(0);
 
-        for (uint32_t *i = begin; i != end; ++i)
-        {
-            component_index = (uint32_t)buf[*i].m_UserData;
-            if (use_inherit_blend)
-            {
-                const SpineModelComponent* component = world->m_Components.Get(component_index);
-                draw_desc_buffer_count += (uint32_t)component->m_SkeletonInstance->slotsCount;
-            }
-        }
-
-        if (draw_desc_buffer_count && draw_desc_buffer_count > world->m_DrawDescBuffer.Capacity())
-        {
-            uint32_t new_capacity = dmMath::Max(draw_desc_buffer_count, dmMath::Max(32U, world->m_DrawDescBuffer.Capacity() * 2));
-            world->m_DrawDescBuffer.SetCapacity(new_capacity);
-        }
-
+        world->m_BatchedModelCount += (uint32_t)(end - begin);
+        VertexBatch batch = { world, buf, begin, begin, end, vertices.Size(), 0, use_inherit_blend, false };
+        VertexReservation reservation = { EstimateBatchVertices, &batch };
         for (uint32_t *i = begin; i != end; ++i)
         {
             component_index = (uint32_t)buf[*i].m_UserData;
             SpineModelComponent* component = world->m_Components.Get(component_index);
 
             // Track which components are drawn by several dispatches in a frame. Only those are worth caching.
-            if (component->m_DrawnFrameId == world->m_FrameId)
+            bool repeat = component->m_Geometry.BeginDraw(world->m_FrameId);
+            if (repeat)
             {
                 if (world->m_GeometryCache.Empty())
                 {
@@ -1671,20 +1706,25 @@ namespace dmSpine
                 world->m_GeometryCache[component_index].m_RepeatFrameId = world->m_FrameId;
                 world->m_LastRepeatFrameId = world->m_FrameId;
             }
-            component->m_DrawnFrameId = world->m_FrameId;
-
             SpineGeometryCacheEntry* entry = world->m_GeometryCache.Empty() ? 0 : &world->m_GeometryCache[component_index];
-            if (entry && entry->m_FrameId == world->m_FrameId && (!use_inherit_blend || entry->m_HasDrawDescs))
+            if (CanReuseGeometry(repeat, entry, world->m_FrameId, use_inherit_blend))
             {
                 // Vertices are pass independent: reserve the index range now, and fill it at RENDER_LIST_OPERATION_END
                 // once it is known whether this dispatch can reuse the vertices already on the GPU.
-                uint32_t out_index_start = EnsureArrayFitsNumberGeometric(indices, entry->m_IndexCount);
+                uint32_t out_index_start = indices.Size();
                 SpinePendingCacheHit hit = { component_index, out_index_start };
-                AppendArray(world->m_PendingCacheHits, &hit, 1);
+                if (!EnsureArrayFitsNumberGeometric(indices, entry->m_IndexCount) || !AppendArray(world->m_PendingCacheHits, &hit, 1))
+                {
+                    return false;
+                }
 
-                if (use_inherit_blend)
+                if (use_inherit_blend && entry->m_DrawDescCount)
                 {
                     SpineIndexedDrawDesc* descs = AppendArray(world->m_DrawDescBuffer, world->m_FrameDrawDescData.Begin() + entry->m_DrawDescStart, entry->m_DrawDescCount);
+                    if (!descs)
+                    {
+                        return false;
+                    }
                     for (uint32_t d = 0; d < entry->m_DrawDescCount; ++d)
                     {
                         descs[d].m_IndexStart += out_index_start;
@@ -1696,7 +1736,15 @@ namespace dmSpine
             uint32_t vertex_start          = vertices.Size();
             uint32_t component_index_start = indices.Size();
             uint32_t desc_start            = world->m_DrawDescBuffer.Size();
-            dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, world->m_SkeletonClipper, component->m_World, Vector4(1.0f), use_inherit_blend ? &world->m_DrawDescBuffer : 0, world->m_GeometryScratch);
+            float* mesh_vertices = component->m_Geometry.Positions(world->m_FrameMeshVertices);
+            batch.m_Current = i;
+            batch.m_VertexStart = vertex_start;
+            if (!dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, &world->m_GeometryContext, component->m_World, Vector4(1.0f),
+                                                    use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount,
+                                                    &reservation, &component->m_SceneData->m_RegionQuads))
+            {
+                return false;
+            }
 
             // Only components drawn by several dispatches (this frame or the last) are cached. Caching the others
             // would only keep their geometry alive for no reuse.
@@ -1718,11 +1766,15 @@ namespace dmSpine
             entry->m_HasDrawDescs   = use_inherit_blend;
             entry->m_DrawDescStart  = world->m_FrameDrawDescData.Size();
             entry->m_DrawDescCount  = 0;
-            if (use_inherit_blend)
+            if (world->m_DrawDescBuffer.Size() > desc_start)
             {
-                // Draw descriptors are produced per batch and not retained, so these (one per slot) are copied
+                // Keep a component-relative copy before merging adjacent commands across the batch.
                 uint32_t desc_count = world->m_DrawDescBuffer.Size() - desc_start;
                 SpineIndexedDrawDesc* descs = AppendArray(world->m_FrameDrawDescData, world->m_DrawDescBuffer.Begin() + desc_start, desc_count);
+                if (!descs)
+                {
+                    return false;
+                }
                 for (uint32_t d = 0; d < desc_count; ++d)
                 {
                     descs[d].m_IndexStart -= component_index_start;
@@ -1734,28 +1786,22 @@ namespace dmSpine
         uint32_t index_count = indices.Size() - index_start;
         if (index_count == 0)
         {
-            return;
+            return true;
         }
 
-        dmGraphics::HTexture texture = GetSpineScene(first)->m_TextureSet->m_Texture->m_Texture; // spine - texture set resource - texture resource - texture
+        dmGraphics::HTexture texture = GetSpineSceneData(first)->m_TextureSet->m_Texture->m_Texture; // spine - texture set resource - texture resource - texture
         dmRender::HMaterial material = GetMaterial(first);
 
         if (use_inherit_blend)
         {
-            uint32_t draw_desc_count = world->m_DrawDescBuffer.Size();
-            if (draw_desc_count > 0)
+            MergeIndexedDrawDescs(world->m_DrawDescBuffer);
+            for (uint32_t i = 0; i < world->m_DrawDescBuffer.Size(); ++i)
             {
-                MergeIndexedDrawDescs(world->m_DrawDescBuffer, world->m_MergedDrawDescBuffer);
-
-                uint32_t merged_size = world->m_MergedDrawDescBuffer.Size();
-                for (int i = 0; i < merged_size; ++i)
-                {
-                    dmRender::RenderObject& ro = AcquireRenderObject(world);
-                    FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material,
-                        SpineBlendModeToRenderBlendMode((spBlendMode) world->m_MergedDrawDescBuffer[i].m_BlendMode),
-                        world->m_MergedDrawDescBuffer[i].m_IndexStart,
-                        world->m_MergedDrawDescBuffer[i].m_IndexCount);
-                }
+                const SpineIndexedDrawDesc& desc = world->m_DrawDescBuffer[i];
+                dmRender::RenderObject& ro = AcquireRenderObject(world);
+                FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material,
+                    SpineBlendModeToRenderBlendMode((spine::BlendMode) desc.m_BlendMode),
+                    desc.m_IndexStart, desc.m_IndexCount);
             }
         }
         else
@@ -1763,6 +1809,31 @@ namespace dmSpine
             dmRender::RenderObject& ro = AcquireRenderObject(world);
             FillRenderObject(world, render_context, ro, first->m_RenderConstants, texture, material, blend_mode, index_start, index_count);
         }
+        return true;
+    }
+
+    static void DiscardOversizedDispatch(SpineModelWorld* world)
+    {
+        dmLogOnceError("Skipping Spine dispatch because its buffers could not grow within the 32-bit size limit.");
+        // Earlier batches have already submitted pointers. A zero count makes
+        // the renderer skip them instead of drawing stale GPU buffers.
+        const uint32_t primary = dmMath::Min(world->m_RenderObjectsInUse, world->m_RenderObjects.Capacity());
+        for (uint32_t i = 0; i < primary; ++i)
+        {
+            world->m_RenderObjects[i].m_VertexCount = 0;
+        }
+        for (uint32_t i = 0; i < world->m_RenderObjectsInUse - primary; ++i)
+        {
+            world->m_RenderObjectOverflowBlocks[i >> RENDER_OBJECT_OVERFLOW_BLOCK_SHIFT][i & RENDER_OBJECT_OVERFLOW_BLOCK_MASK].m_VertexCount = 0;
+        }
+        // Entries for generated models predicted an upload that won't happen.
+        // Force the next dispatch to regenerate them, even in this frame.
+        world->m_GeometryCache.SetSize(0);
+        world->m_FrameDrawDescData.SetSize(0);
+        world->m_PendingCacheHits.SetSize(0);
+        world->m_PassReferenced = 0;
+        CurrentPass(world)->m_Vertices.SetSize(0);
+        CurrentPass(world)->m_Indices.SetSize(0);
     }
 
     static void RenderListDispatch(dmRender::RenderListDispatchParams const &params)
@@ -1775,18 +1846,26 @@ namespace dmSpine
             {
                 PrepareRenderObjectsForFrame(world);
                 BeginPass(world);
-                world->m_PackedIndexBufferData.SetSize(0);
+                world->m_BufferOverflow = 0;
                 world->m_PendingCacheHits.SetSize(0);
                 break;
             }
             case dmRender::RENDER_LIST_OPERATION_BATCH:
             {
-                RenderBatch(world, params.m_Context, params.m_Buf, params.m_Begin, params.m_End);
+                if (!world->m_BufferOverflow && !RenderBatch(world, params.m_Context, params.m_Buf, params.m_Begin, params.m_End))
+                {
+                    world->m_BufferOverflow = 1;
+                }
                 break;
             }
             case dmRender::RENDER_LIST_OPERATION_END:
             {
-                uint32_t referenced_vertex_count = ResolveCacheHits(world);
+                uint32_t referenced_vertex_count = world->m_BufferOverflow ? UINT32_MAX : ResolveCacheHits(world);
+                if (referenced_vertex_count == UINT32_MAX)
+                {
+                    DiscardOversizedDispatch(world);
+                    break;
+                }
                 const SpinePassGeometry* pass = CurrentPass(world);
                 uint32_t upload_vertex_count = pass->m_Vertices.Size(); // 0 when drawing from the resident vertex buffer
                 if (upload_vertex_count)
@@ -1800,14 +1879,19 @@ namespace dmSpine
                 uint32_t index_data_size = GetIndexTypeSize(world) * pass->m_Indices.Size();
                 if (referenced_vertex_count && index_data_size)
                 {
-                    PackIndexBufferData(world);
+                    const void* index_data = GetIndexBufferData(world);
+                    if (!index_data)
+                    {
+                        DiscardOversizedDispatch(world);
+                        break;
+                    }
                     if (vertex_data_size)
                     {
                         dmGraphics::SetVertexBufferData(world->m_VertexBuffer, vertex_data_size,
                                                         pass->m_Vertices.Begin(), dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
                     }
                     dmGraphics::SetIndexBufferData(world->m_IndexBuffer, index_data_size,
-                                                   world->m_PackedIndexBufferData.Begin(), dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
+                                                   index_data, dmGraphics::BUFFER_USAGE_DYNAMIC_DRAW);
 
                     uint32_t index_type_size = GetIndexTypeSize(world);
                     dmGraphics::Type index_type = GetIndexType(world);
@@ -1844,6 +1928,19 @@ namespace dmSpine
         }
     }
 
+    static inline const SpineModelBounds& GetRenderBounds(SpineModelWorld* world, SpineModelComponent& component)
+    {
+        // A skipped render or a late skin/attachment change can leave bounds
+        // pending. Cache visible mesh positions for the draw of this pose.
+        if (!component.m_Geometry.m_BoundsValid)
+        {
+            GetModelBounds(component.m_SkeletonInstance, component.m_Bounds, world->m_GeometryContext.m_Positions,
+                           world->m_FrameMeshVertices, component.m_Geometry, GetPrevFrameId(world));
+            component.m_Geometry.m_BoundsValid = true;
+        }
+        return component.m_Bounds;
+    }
+
     dmGameObject::UpdateResult CompSpineModelRender(const dmGameObject::ComponentsRenderParams& params)
     {
         SpineModelWorld* world = (SpineModelWorld*)params.m_World;
@@ -1858,14 +1955,14 @@ namespace dmSpine
         for (uint32_t i = 0; i < count; ++i)
         {
             SpineModelComponent& component = *components[i];
-            bool enabled = component.m_DoRender && component.m_Enabled;
-            SpineModelBounds bounds;
-            if (enabled)
+            if (!component.m_DoRender || !component.m_Enabled)
             {
-                dmSpine::GetSkeletonBounds(component.m_SkeletonInstance, bounds, world->m_GeometryScratch);
-                enabled = bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY;
+                dmRender::Enable(render_context, component.m_RenderItem, false);
+                continue;
             }
 
+            const SpineModelBounds& bounds = GetRenderBounds(world, component);
+            const bool enabled = bounds.minX <= bounds.maxX && bounds.minY <= bounds.maxY;
             dmRender::Enable(render_context, component.m_RenderItem, enabled);
             if (!enabled)
             {
@@ -1911,7 +2008,6 @@ namespace dmSpine
             SpineAnimationTrack& track = component->m_AnimationTracks[message->m_Track - 1];
             track.m_Listener = *sender;
             track.m_Context = L;
-            track.m_CallbackId++;
             track.m_CallbackInfo = callback_info;
         }
         return result;
@@ -1956,12 +2052,81 @@ namespace dmSpine
         return dmGameObject::UPDATE_RESULT_OK;
     }
 
-    static bool OnResourceReloaded(SpineModelWorld* world, SpineModelComponent* component, int index)
+    // Scripted base values outlive the one-shot IK queue. Their property IDs
+    // contain indices, which can change when a rig is re-exported.
+    static void RemapScriptValues(SpineModelComponent* component, spine::SkeletonData& replacement)
     {
-        // Delete old bones, then recreate with new data.
-        // We need to make sure that bone GOs are created before we start the default animation.
+        dmArray<ScriptValue>& values = component->m_ScriptValues;
+        for (uint32_t i = values.Size(); i > 0; --i)
+        {
+            ScriptValue& value = values[i - 1];
+            spine::Property property = PropertyType(value.m_PropertyId);
+            uint32_t index = (uint32_t)value.m_PropertyId;
+            int next = -1;
+            if (property == spine::Property_X || property == spine::Property_Y)
+            {
+                spine::BoneData* bone = replacement.findBone(component->m_SceneData->m_Skeleton->getBones()[index]->getName());
+                if (bone)
+                    next = bone->getIndex();
+            }
+            else
+            {
+                spine::SlotData* slot = replacement.findSlot(component->m_SceneData->m_Skeleton->getSlots()[index]->getName());
+                if (slot)
+                    next = slot->getIndex();
+            }
+            if (next < 0)
+                values.EraseSwap(i - 1);
+            else
+                value.m_PropertyId = ((spine::PropertyId)property << 32) | next;
+        }
+    }
+
+    static bool OnResourceReloaded(SpineModelWorld* world, SpineModelComponent* component)
+    {
+        SpineSceneResource* spine_scene = GetSpineScene(component);
+        if (!spine_scene)
+            return false;
+        if (component->m_SceneData == spine_scene->m_Data)
+        {
+            // Material and blend changes affect batching, but the live skeleton
+            // still owns the scripted slot colors and attachments.
+            component->m_ReHash = 1;
+            bool has_bones = component->m_RebuildBonesPending || !component->m_BoneInstances.Empty();
+            if (has_bones != component->m_Resource->m_CreateGoBones)
+                ScheduleBoneRebuild(component);
+            return true;
+        }
+
+        dmArray<dmhash_t> skin_ids;
+        CaptureSkinIds(component->m_Skin, skin_ids);
+        TrackReload<SpineAnimationTrack> tracks(*component, component->m_AnimationTracks, component->m_Callbacks);
+        RemapScriptValues(component, *spine_scene->m_Data->m_Skeleton);
+
+        component->ReleaseInstance();
         ScheduleBoneRebuild(component);
-        component->m_ReHash = 1;
+        if (!SetupComponentFromScene(world, component, spine_scene, false, false))
+        {
+            component->m_ScriptValues.SetSize(0);
+            ClearIKTargetBindings(component);
+            return false;
+        }
+
+        // Reapply even the default skin, which can differ from the authored one.
+        dmhash_t missing;
+        if (!SetSkin(component, skin_ids.Begin(), skin_ids.Size(), &missing))
+            dmLogWarning("Keeping the configured Spine skin after reload because skin '%s' no longer exists",
+                         dmHashReverseSafe64(missing));
+
+        for (uint32_t i = 0; i < component->m_ScriptValues.Size(); ++i)
+            RestoreScriptValue(*component->m_SkeletonInstance, component->m_ScriptValues[i]);
+        tracks.Restore(SpineEventListener, component, [&]() { ApplyAnimations(component); });
+        RebindIKTargets(component, component->m_IKTargets);
+        RebindIKTargets(component, component->m_IKTargetPositions);
+        // A later model can reload this scene after our late update. Resolve
+        // live targets for this frame, leaving one-shot positions queued.
+        ApplyIKTargets(component, false);
+        component->m_SkeletonInstance->updateWorldTransform(spine::Physics_None);
         return true;
     }
 
@@ -1971,7 +2136,7 @@ namespace dmSpine
         int index = *params.m_UserData;
         SpineModelComponent* component = GetComponentFromIndex(world, index);
         component->m_Resource = (SpineModelResource*)params.m_Resource;
-        (void)OnResourceReloaded(world, component, index);
+        (void)OnResourceReloaded(world, component);
     }
 
     dmGameObject::PropertyResult CompSpineModelGetProperty(const dmGameObject::ComponentGetPropertyParams& params, dmGameObject::PropertyDesc& out_value)
@@ -1998,9 +2163,9 @@ namespace dmSpine
             }
 
             dmhash_t skin_id = skin_ids[0];
-            const spSkin* default_skin = GetSpineScene(component)->m_Skeleton->defaultSkin;
+            spine::Skin* default_skin = component->m_SceneData->m_Skeleton->getDefaultSkin();
             if (!skin_id && default_skin)
-                skin_id = dmHashString64(default_skin->name);
+                skin_id = dmHashString64(default_skin->getName().buffer());
             out_value.m_Variant = dmGameObject::PropertyVar(skin_id);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
@@ -2042,13 +2207,13 @@ namespace dmSpine
 
             if (track)
             {
-                spTrackEntry* entry = track->m_AnimationInstance;
+                spine::TrackEntry* entry = track->m_AnimationInstance;
                 if (entry)
                 {
-                    float duration = entry->animationEnd - entry->animationStart;
+                    float duration = entry->getAnimationEnd() - entry->getAnimationStart();
                     if (duration != 0)
                     {
-                        unit = fmodf(entry->trackTime, duration) / duration;
+                        unit = fmodf(entry->getTrackTime(), duration) / duration;
                     }
                 }
             }
@@ -2073,7 +2238,7 @@ namespace dmSpine
 
             if (track && track->m_AnimationInstance)
             {
-                value = track->m_AnimationInstance->timeScale;
+                value = track->m_AnimationInstance->getTimeScale();
             }
 
             out_value.m_Variant = dmGameObject::PropertyVar(value);
@@ -2146,10 +2311,10 @@ namespace dmSpine
 
             float unit_0_1 = fmodf(params.m_Value.m_Number + 1.0f, 1.0f);
 
-            float duration = track->m_AnimationInstance->animationEnd - track->m_AnimationInstance->animationStart;
+            float duration = track->m_AnimationInstance->getAnimationEnd() - track->m_AnimationInstance->getAnimationStart();
             float t = unit_0_1 * duration;
 
-            track->m_AnimationInstance->trackTime = t;
+            SeekTrack(*track->m_AnimationInstance, t);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (params.m_PropertyId == PROP_PLAYBACK_RATE)
@@ -2176,7 +2341,7 @@ namespace dmSpine
                 return dmGameObject::PROPERTY_RESULT_UNSUPPORTED_VALUE;
             }
 
-            track->m_AnimationInstance->timeScale = params.m_Value.m_Number;
+            track->m_AnimationInstance->setTimeScale(params.m_Value.m_Number);
             return dmGameObject::PROPERTY_RESULT_OK;
         }
         else if (params.m_PropertyId == PROP_MATERIAL)
@@ -2187,13 +2352,26 @@ namespace dmSpine
         }
         else if (params.m_PropertyId == SPINE_SCENE)
         {
-            dmGameObject::PropertyResult res = dmGameSystem::SetResourceProperty(context->m_Factory, params.m_Value, SPINE_SCENE_EXT_HASH, (void**)&component->m_SpineScene);
+            // Acquire the replacement separately. SetResourceProperty releases
+            // its output's old value, but the live Skeleton still references
+            // the old scene until it has been destroyed below.
+            SpineSceneResource* spine_scene_new = 0;
+            dmGameObject::PropertyResult res = dmGameSystem::SetResourceProperty(context->m_Factory, params.m_Value, SPINE_SCENE_EXT_HASH, (void**)&spine_scene_new);
             if (res == dmGameObject::PROPERTY_RESULT_OK)
             {
-                DestroySpineState(component);
+                SpineSceneResource* spine_scene_old_override = component->m_SpineScene;
+                component->m_ScriptValues.SetSize(0);
+                ClearIKTargetBindings(component);
+                ClearAnimationTrackBindings(component);
+                component->ReleaseInstance();
                 ScheduleBoneRebuild(component);
 
-                SpineSceneResource* spine_scene_new = GetSpineScene(component);
+                component->m_SpineScene = spine_scene_new;
+                if (spine_scene_old_override)
+                {
+                    dmResource::Release(context->m_Factory, spine_scene_old_override);
+                }
+
                 bool create_bones_now = component->m_Resource->m_CreateGoBones && !component->m_RebuildBonesPending;
                 if (!SetupComponentFromScene(world, component, spine_scene_new, create_bones_now, false))
                 {
@@ -2209,17 +2387,19 @@ namespace dmSpine
 
     static void ResourceReloadedCallback(const dmResource::ResourceReloadedParams* params)
     {
-        // E.g. if the Spine json or atlas has changed, we may need to update things here
-
-        // SpineModelWorld* world = (SpineModelWorld*) params.m_UserData;
-        // dmArray<SpineModelComponent*>& components = world->m_Components.GetRawObjects();
-        // uint32_t n = components.Size();
-        // for (uint32_t i = 0; i < n; ++i)
-        // {
-        //     SpineModelComponent* component = components[i];
-        //     if (component->m_Resource != 0x0 && component->m_Resource->m_RigScene == params.m_Resource->m_Resource)
-        //         OnResourceReloaded(world, component, i);
-        // }
+        SpineSceneResource* reloaded = (SpineSceneResource*)dmResource::GetResource(params->m_Resource);
+        SpineModelWorld* world = (SpineModelWorld*)params->m_UserData;
+        dmArray<SpineModelComponent*>& components = world->m_Components.GetRawObjects();
+        const uint32_t count = components.Size();
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            SpineModelComponent* component = components[i];
+            if (component && GetSpineScene(component) == reloaded && component->m_SceneData != reloaded->m_Data)
+            {
+                if (!OnResourceReloaded(world, component))
+                    dmLogError("Failed to rebuild Spine model after scene resource reload");
+            }
+        }
     }
 
     static dmGameObject::Result CompTypeSpineModelCreate(const dmGameObject::ComponentTypeCreateCtx* ctx, dmGameObject::ComponentType* type)
@@ -2233,7 +2413,7 @@ namespace dmSpine
         spinemodelctx->m_MaxSpineModelCount = dmMath::Max(dmConfigFile::GetInt(ctx->m_Config, "spine.max_count", 128), max_rig_instance);
 
         // Spine system setup
-        spBone_setYDown(0); // so we'll only call it once
+        spine::Bone::setYDown(false); // so we'll only call it once
 
         // Component type setup
 
@@ -2286,59 +2466,66 @@ namespace dmSpine
     // SCRIPTING HELPER FUNCTIONS
     // ******************************************************************************
 
-    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, float mix, dmhash_t instance_id)
+    static bool FindSkin(SpineSceneData* scene_data, dmhash_t skin_id, spine::Skin** out_skin)
+    {
+        if (!skin_id)
+        {
+            *out_skin = scene_data->m_Skeleton->getDefaultSkin();
+            return true;
+        }
+
+        uint32_t* index = scene_data->m_SkinNameToIndex.Get(skin_id);
+        spine::Array<spine::Skin*>& skins = scene_data->m_Skeleton->getSkins();
+        if (!index || *index >= skins.size())
+        {
+            dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id));
+            return false;
+        }
+
+        *out_skin = skins[*index];
+        return true;
+    }
+
+    bool CompSpineModelSetIKTargetInstance(SpineModelComponent* component, dmhash_t constraint_id, dmhash_t instance_id)
     {
         if (instance_id == 0)
         {
             return CompSpineModelResetIKTarget(component, constraint_id);
         }
 
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-
-        uint32_t* index = spine_scene->m_IKNameToIndex.Get(constraint_id);
-        if (!index)
-            return false;
-        if (*index > component->m_SkeletonInstance->ikConstraintsCount)
+        spine::IkConstraint* constraint = FindIKConstraint(component, constraint_id);
+        if (!constraint)
             return false;
 
-        if (component->m_IKTargets.Full())
-            component->m_IKTargets.OffsetCapacity(2);
-
-        // Convert game world space to model space
-        spIkConstraint* constraint = component->m_SkeletonInstance->ikConstraints[*index];
+        dmGameObject::HInstance target_instance = dmGameObject::GetInstanceFromIdentifier(
+            dmGameObject::GetCollection(component->m_Instance), instance_id);
+        if (!target_instance)
+            return false;
 
         IKTarget target;
         target.m_ConstraintHash = constraint_id; // for removing a constraint from this list
-        target.m_Constraint = component->m_SkeletonInstance->ikConstraints[*index];
+        target.m_Constraint = constraint;
         target.m_Position = dmVMath::Point3(0,0,0); // unused
-        target.m_Target = dmGameObject::GetInstanceFromIdentifier(dmGameObject::GetCollection(component->m_Instance), instance_id);
-        component->m_IKTargets.Push(target);
+        target.m_TargetId = instance_id;
+        BindIKTarget(component->m_IKTargets, target);
 
         return true;
     }
 
-    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, float mix, Point3 position)
+    bool CompSpineModelSetIKTargetPosition(SpineModelComponent* component, dmhash_t constraint_id, Point3 position)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-        uint32_t* index = spine_scene->m_IKNameToIndex.Get(constraint_id);
-        if (!index)
-            return false;
-        if (*index > component->m_SkeletonInstance->ikConstraintsCount)
+        spine::IkConstraint* constraint = FindIKConstraint(component, constraint_id);
+        if (!constraint)
             return false;
 
         if (component->m_IKTargetPositions.Full())
             component->m_IKTargetPositions.OffsetCapacity(2);
 
-        // Convert game world space to model space
-        spIkConstraint* constraint = component->m_SkeletonInstance->ikConstraints[*index];
-
         IKTarget target;
         target.m_ConstraintHash = constraint_id; // for debugging
-        target.m_Constraint = component->m_SkeletonInstance->ikConstraints[*index];
+        target.m_Constraint = constraint;
         target.m_Position = position;
-        target.m_Target = 0;
+        target.m_TargetId = 0;
         component->m_IKTargetPositions.Push(target);
 
         return true;
@@ -2346,157 +2533,116 @@ namespace dmSpine
 
     bool CompSpineModelResetIKTarget(SpineModelComponent* component, dmhash_t constraint_id)
     {
-        // Remove the constraint
-        for (uint32_t i = 0; i < component->m_IKTargets.Size(); ++i)
-        {
-            if (constraint_id == component->m_IKTargets[i].m_ConstraintHash)
-            {
-                component->m_IKTargets.EraseSwap(i);
-                return true;
-            }
-        }
-        return false;
+        return RemoveIKTarget(component->m_IKTargets, constraint_id);
     }
 
     bool CompSpineModelSetSkin(SpineModelComponent* component, const dmhash_t* skin_ids, uint32_t count, dmhash_t* missing)
     {
-        if (!SetSkin(GetSpineScene(component), component->m_SkeletonInstance, &component->m_Skin, skin_ids, count, missing))
-        {
-            dmLogError("No skin named '%s'", dmHashReverseSafe64(*missing));
+        if (!SetSkin(component, skin_ids, count, missing))
             return false;
-        }
-        ForgetScriptValues(component, SP_PROPERTY_RGB | SP_PROPERTY_ALPHA, -1);
-
+        component->m_Geometry.Invalidate();
+        ForgetScriptValues(component, spine::Property_Rgb, spine::Property_Alpha, -1);
         return true;
     }
 
     bool CompSpineModelClearSkin(SpineModelComponent* component, dmhash_t skin_id)
     {
-        SpineModelResource* spine_model = component->m_Resource;
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-        spSkin* skin = spine_scene->m_Skeleton->defaultSkin;;
+        SpineSceneData* scene_data = GetSpineSceneData(component);
+        spine::Skin* skin = 0;
+        if (!FindSkin(scene_data, skin_id, &skin) || !skin)
+            return false;
 
-        if (skin_id)
-        {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id));
-                return false;
-            }
-
-            skin = spine_scene->m_Skeleton->skins[*index];
-        }
-
-        spSkin_clear(skin);
+        ClearSkinAttachments(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
 
     bool CompSpineModelAddSkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b)
     {
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-        spSkin* skin_a = spine_scene->m_Skeleton->defaultSkin;
-        spSkin* skin_b = spine_scene->m_Skeleton->defaultSkin;
+        SpineSceneData* scene_data = GetSpineSceneData(component);
+        spine::Skin* skin_a = 0;
+        spine::Skin* skin_b = 0;
+        if (!FindSkin(scene_data, skin_id_a, &skin_a) || !skin_a ||
+            !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
+            return false;
 
-        if (skin_id_a)
-        {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id_a);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id_a));
-                return false;
-            }
-
-            skin_a = spine_scene->m_Skeleton->skins[*index];
-        }
-        if (skin_id_b)
-        {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id_b);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id_b));
-                return false;
-            }
-
-            skin_b = spine_scene->m_Skeleton->skins[*index];
-        }
-
-        spSkin_addSkin(skin_a,skin_b);
+        MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_ADD);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
 
     bool CompSpineModelCopySkin(SpineModelComponent* component, dmhash_t skin_id_a, dmhash_t skin_id_b)
     {
-        SpineSceneResource* spine_scene = GetSpineScene(component);
-        spSkin* skin_a = spine_scene->m_Skeleton->defaultSkin;;
-        spSkin* skin_b = spine_scene->m_Skeleton->defaultSkin;;
+        SpineSceneData* scene_data = GetSpineSceneData(component);
+        spine::Skin* skin_a = 0;
+        spine::Skin* skin_b = 0;
+        if (!FindSkin(scene_data, skin_id_a, &skin_a) || !skin_a ||
+            !FindSkin(scene_data, skin_id_b, &skin_b) || !skin_b)
+            return false;
 
-        if (skin_id_a)
-        {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id_a);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id_a));
-                return false;
-            }
-
-            skin_a = spine_scene->m_Skeleton->skins[*index];
-        }
-        if (skin_id_b)
-        {
-            uint32_t* index = spine_scene->m_SkinNameToIndex.Get(skin_id_b);
-            if (!index)
-            {
-                dmLogError("No skin named '%s'", dmHashReverseSafe64(skin_id_b));
-                return false;
-            }
-
-            skin_b = spine_scene->m_Skeleton->skins[*index];
-        }
-
-        spSkin_copySkin(skin_a,skin_b);
+        MergeSkin(scene_data->m_RetainedAttachments, component->m_SkeletonInstance, skin_a, skin_b, SKIN_COPY);
+        component->m_Geometry.Invalidate();
 
         return true;
     }
 
-    bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id,  Vectormath::Aos::Vector4* color)
+    // Only a drawable mesh can enter or leave the cached position stream
+    // when the slot's applied alpha crosses zero.
+    static bool SlotCanCacheMesh(spine::Slot& slot)
     {
-        SpineSceneResource* spine_scene = GetSpineScene(component);
+        spine::Attachment* attachment = slot.getAppliedPose().getAttachment();
+        if (!attachment || !slot.getBone().isActive() || GetGeometryType(attachment->getRTTI()) != GEOMETRY_MESH)
+        {
+            return false;
+        }
 
-        uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
+        spine::MeshAttachment* mesh = static_cast<spine::MeshAttachment*>(attachment);
+        return mesh->getWorldVerticesLength() && HasVisibleTriangles(mesh->getColor(), mesh->getTriangles());
+    }
+
+    bool CompSpineModelSetSlotColor(SpineModelComponent* component, dmhash_t slot_id, Vectormath::Aos::Vector4* color)
+    {
+        SpineSceneData* scene_data = GetSpineSceneData(component);
+
+        uint32_t* index = scene_data->m_SlotNameToIndex.Get(slot_id);
         if (!index)
         {
             dmLogError("No slot named '%s'", dmHashReverseSafe64(slot_id));
             return false;
         }
 
-        spSlot* slot = component->m_SkeletonInstance->slots[*index];
-        spColor_setFromFloats(&slot->color, color->getX(), color->getY(), color->getZ(), color->getW());
-        KeepScriptValue(component, SP_PROPERTY_RGB, *index, &slot->color.r, 3);
-        KeepScriptValue(component, SP_PROPERTY_ALPHA, *index, &slot->color.a, 1);
+        spine::Array<spine::Slot*>& slots = component->m_SkeletonInstance->getSlots();
+        if (*index >= slots.size())
+            return false;
+
+        spine::Slot& slot = *slots[*index];
+        const bool visible = slot.getAppliedPose().getColor().a != 0;
+        slot.getPose().getColor().set(color->getX(), color->getY(), color->getZ(), color->getW());
+        const bool visibility_changed = visible != (slot.getAppliedPose().getColor().a != 0);
+        component->m_Geometry.InvalidateColor(visibility_changed && SlotCanCacheMesh(slot));
+        KeepScriptValue(component, spine::Property_Rgb, *index, color->getX(), color->getY(), color->getZ());
+        KeepScriptValue(component, spine::Property_Alpha, *index, color->getW());
 
         return true;
     }
 
     bool CompSpineModelSetAttachment(SpineModelComponent* component, dmhash_t slot_id, dmhash_t attachment_id)
     {
-        SpineSceneResource* spine_scene = GetSpineScene(component);
+        SpineSceneData* scene_data = GetSpineSceneData(component);
 
-        uint32_t* index = spine_scene->m_SlotNameToIndex.Get(slot_id);
+        uint32_t* index = scene_data->m_SlotNameToIndex.Get(slot_id);
         if (!index)
         {
             dmLogError("No slot named '%s'", dmHashReverseSafe64(slot_id));
             return false;
         }
 
-        //SP_API int spSkeleton_setAttachment(spSkeleton *self, const char *slotName, const char *attachmentName);
-
         const char* attachment_name = 0;
         if (attachment_id)
         {
-            const char** p_attachment_name = spine_scene->m_AttachmentHashToName.Get(attachment_id);
+            const char** p_attachment_name = scene_data->m_AttachmentHashToName.Get(attachment_id);
             if (!p_attachment_name)
             {
                 dmLogError("No attachment named '%s'", dmHashReverseSafe64(attachment_id));
@@ -2505,10 +2651,27 @@ namespace dmSpine
             attachment_name = *p_attachment_name;
         }
 
-        spSlot* slot = component->m_SkeletonInstance->slots[*index];
+        spine::Array<spine::Slot*>& slots = component->m_SkeletonInstance->getSlots();
+        if (*index >= slots.size())
+            return false;
 
-        // it's a bit weird to use strings here, but we'd rather not use too much knowledge about the internals
-        return 1 == spSkeleton_setAttachment(component->m_SkeletonInstance, slot->data->name, attachment_name);
+        spine::Attachment* attachment = 0;
+        if (attachment_name)
+        {
+            attachment = component->m_SkeletonInstance->getAttachment((int)*index, attachment_name);
+            if (!attachment)
+                return false;
+        }
+
+        spine::SlotPose& pose = slots[*index]->getPose();
+        if (pose.getAttachment() == attachment)
+        {
+            return true;
+        }
+
+        component->m_Geometry.Invalidate();
+        pose.setAttachment(attachment);
+        return true;
     }
 
     bool CompSpineModelGetBone(SpineModelComponent* component, dmhash_t bone_name, dmhash_t* instance_id)
@@ -2522,12 +2685,12 @@ namespace dmSpine
 
     void CompSpineModelPhysicsTranslate(SpineModelComponent* component, Point3 translation)
     {
-        spSkeleton_physicsTranslate(component->m_SkeletonInstance, translation.getX(), translation.getY());
+        component->m_SkeletonInstance->physicsTranslate(translation.getX(), translation.getY());
     }
 
     void CompSpineModelPhysicsRotate(SpineModelComponent* component, Point3 center, float degrees)
     {
-        spSkeleton_physicsRotate(component->m_SkeletonInstance, center.getX(), center.getY(), degrees);
+        component->m_SkeletonInstance->physicsRotate(center.getX(), center.getY(), degrees);
     }
 }
 

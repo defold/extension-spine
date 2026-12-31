@@ -27,38 +27,57 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_IKCONSTRAINTDATA_H_
-#define SPINE_IKCONSTRAINTDATA_H_
+#ifndef Spine_IkConstraintData_h
+#define Spine_IkConstraintData_h
 
-#include <spine/dll.h>
-#include <spine/BoneData.h>
+#include <spine/Array.h>
+#include <spine/SpineObject.h>
+#include <spine/SpineString.h>
+#include <spine/ConstraintData.h>
+#include <spine/PosedData.h>
+#include <spine/IkConstraintPose.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class BoneData;
+	class IkConstraint;
 
-typedef struct spIkConstraintData {
-	char *name;
-	int order;
-	int /*boolean*/ skinRequired;
-	int bonesCount;
-	spBoneData **bones;
+	class SP_API IkConstraintData : public ConstraintDataGeneric<IkConstraint, IkConstraintPose> {
+		friend class SkeletonBinary;
 
-	spBoneData *target;
-	int bendDirection;
-	int /*boolean*/ compress;
-	int /*boolean*/ stretch;
-	int /*boolean*/ uniform;
-	float mix;
-	float softness;
-} spIkConstraintData;
+		friend class SkeletonJson;
 
-SP_API spIkConstraintData *spIkConstraintData_create(const char *name);
+		friend class IkConstraint;
 
-SP_API void spIkConstraintData_dispose(spIkConstraintData *self);
+		friend class Skeleton;
 
-#ifdef __cplusplus
+		friend class IkConstraintTimeline;
+
+		RTTI_DECL
+
+	public:
+		explicit IkConstraintData(const String &name);
+
+		virtual Constraint &create(Skeleton &skeleton) override;
+
+		/// The bones that are constrained by this IK Constraint.
+		Array<BoneData *> &getBones();
+
+		/// The bone that is the IK target.
+		BoneData &getTarget();
+
+		void setTarget(BoneData &inValue);
+
+		/// Determines how BonePose::getScaleY() changes when IkConstraintPose::getCompress() or IkConstraintPose::getStretch()
+		/// sets BonePose::getScaleX().
+		ScaleYMode getScaleYMode();
+
+		void setScaleYMode(ScaleYMode scaleYMode);
+
+	private:
+		Array<BoneData *> _bones;
+		BoneData *_target;
+		ScaleYMode _scaleYMode;
+	};
 }
-#endif
 
-#endif /* SPINE_IKCONSTRAINTDATA_H_ */
+#endif /* Spine_IkConstraintData_h */

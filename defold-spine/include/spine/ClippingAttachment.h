@@ -27,31 +27,56 @@
  * THE SPINE RUNTIMES, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  *****************************************************************************/
 
-#ifndef SPINE_CLIPPINGATTACHMENT_H_
-#define SPINE_CLIPPINGATTACHMENT_H_
+#ifndef Spine_ClippingAttachment_h
+#define Spine_ClippingAttachment_h
 
-#include <spine/dll.h>
-#include <spine/Attachment.h>
 #include <spine/VertexAttachment.h>
-#include <spine/Atlas.h>
-#include <spine/Slot.h>
+#include <spine/Color.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+namespace spine {
+	class SlotData;
 
-typedef struct spClippingAttachment {
-	spVertexAttachment super;
-	spSlotData *endSlot;
-	spColor color;
-} spClippingAttachment;
+	class SP_API ClippingAttachment : public VertexAttachment {
+		friend class SkeletonBinary;
 
-SP_API void _spClippingAttachment_dispose(spAttachment *self);
+		friend class SkeletonJson;
 
-SP_API spClippingAttachment *spClippingAttachment_create(const char *name);
+		friend class SkeletonClipping;
 
-#ifdef __cplusplus
+		RTTI_DECL
+
+	public:
+		explicit ClippingAttachment(const String &name);
+
+		/// Clipping is performed between the clipping attachment's slot and the end slot. If NULL, clipping is done until
+		/// the end of the skeleton's rendering.
+		SlotData *getEndSlot();
+
+		void setEndSlot(SlotData *inValue);
+
+		/// When true the clipping polygon is treated as convex for more efficient clipping. If the polygon deforms to concave then the
+		/// convex hull is used. When false the clipping polygon can be concave and if so has an additional CPU cost. Inverse clipping
+		/// always uses convex.
+		bool getConvex();
+
+		void setConvex(bool convex);
+
+		/// When false, everything inside the clipping polygon is visible. When true, everything outside the clipping polygon is
+		/// visible and clipping is convex.
+		bool getInverse();
+
+		void setInverse(bool inverse);
+
+		Color &getColor();
+
+		virtual Attachment &copy() override;
+
+	private:
+		SlotData *_endSlot;
+		bool _convex;
+		bool _inverse;
+		Color _color;
+	};
 }
-#endif
 
-#endif /* SPINE_CLIPPINGATTACHMENT_H_ */
+#endif /* Spine_ClippingAttachment_h */

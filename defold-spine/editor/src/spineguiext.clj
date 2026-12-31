@@ -68,19 +68,20 @@
   (when-not (g/error? (validate-spine-scene node-id spine-scene-names spine-scene))
     (spineext/validate-skin node-id :spine-skin spine-skin-ids spine-skin)))
 
-(defn- update-vertices! [handle skin anim dt world-transform color]
+(defn- update-vertices! [handle skin anim dt world-transform]
   (when (some? handle)
     (when-not (str/blank? skin)
       (spineext/plugin-set-skin handle skin))
     (when-not (str/blank? anim)
       (spineext/plugin-set-animation handle anim))
-    (spineext/plugin-update-vertices handle dt world-transform color false)))
+    (spineext/plugin-update-vertices handle dt world-transform spineext/identity-color false)))
 
 (defn- produce-vertices [handle skin anim dt world-transform color]
   (if (some? handle)
-    (let [_ (update-vertices! handle skin anim dt world-transform color)
-          vb-data (spineext/plugin-get-vertex-buffer-data handle)] ; list of SpineVertex
-      (into [] (spineext/transform-vertices-as-vec vb-data))) ; unpacked into lists of lists [[x y z u v r g b a page_index]])
+    (do
+      (update-vertices! handle skin anim dt world-transform)
+      (spineext/transform-vertices-as-vec
+        (spineext/plugin-get-vertex-buffer-data handle) color))
     []))
 
 (g/defnk produce-spine-updatable [_node-id spine-data-handle spine-default-animation spine-skin]
@@ -90,7 +91,7 @@
     {:node-id _node-id
      :name "Spine GUI Updater"
      :update-fn (fn [state {:keys [dt]}]
-                  (update-vertices! spine-data-handle spine-skin spine-default-animation dt geom/Identity4d spineext/identity-color)
+                  (update-vertices! spine-data-handle spine-skin spine-default-animation dt geom/Identity4d)
                   state)
      :initial-state {}}))
 

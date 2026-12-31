@@ -14,7 +14,42 @@ function update(self, dt)
 end
 
 function on_message(self, message_id, message, sender)
-	if message_id == hash("set_spine_scene") then
+	if message_id == hash("test_callback_swap") then
+		-- Replace run on its first footstep while its second one is still queued.
+		local other = gui.new_spine_node(vmath.vector3(-1000, -1000, 0), "spineboy")
+		local replaced = false
+		local fast = { playback_rate = 1000 }
+		gui.play_spine_anim(other, "run", gui.PLAYBACK_ONCE_FORWARD, fast, function(self, node, id)
+			if id ~= hash("spine_event") then return end
+			gui.play_spine_anim(node, "idle", gui.PLAYBACK_ONCE_FORWARD, fast, function(self, node, id, message)
+				assert(message.animation_id == hash("idle"), "Old GUI animation reached replacement callback")
+				if id ~= hash("spine_animation_done") then return end
+				replaced = true
+				print("GUI queued event replacement passed")
+			end)
+		end)
+
+		-- Both animations use track 1 and are the first callback on their scene.
+		local node = gui.new_spine_node(vmath.vector3(-1000, -1000, 0), "spineboy")
+		local once = { playback_rate = 100 }
+		local completed = false
+		gui.play_spine_anim(node, "idle", gui.PLAYBACK_ONCE_FORWARD, once, function(self, node, id)
+			if id ~= hash("spine_animation_done") then return end
+			gui.set_spine_scene(node, "squirrel")
+			assert(gui.get_spine_scene(node) == hash("squirrel"))
+			gui.play_spine_anim(node, "idle", gui.PLAYBACK_ONCE_FORWARD, once, function(self, node, id)
+				if id ~= hash("spine_animation_done") then return end
+				completed = true
+				print("GUI callback scene swap passed")
+			end)
+		end)
+		timer.delay(0.4, false, function()
+			gui.delete_node(other)
+			gui.delete_node(node)
+			assert(replaced, "Missing GUI completion after track replacement")
+			assert(completed, "Missing GUI completion after callback scene swap")
+		end)
+	elseif message_id == hash("set_spine_scene") then
 		local node
 		if message.node then
 			node = gui.get_node(message.node)
