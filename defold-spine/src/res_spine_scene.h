@@ -4,6 +4,7 @@
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/hashtable.h>
 #include <dmsdk/resource/resource.h>
+#include <common/region_quads.h>
 
 #include <spine/Attachment.h>
 #include <spine/AnimationState.h>
@@ -47,6 +48,7 @@ namespace dmSpine
         spine::SkeletonData*                m_Skeleton;     // the .spinejson or .skel file
         spine::AnimationStateData*          m_AnimationStateData;
         DefoldAtlasAttachmentLoader*        m_AttachmentLoader;
+        RegionQuads                         m_RegionQuads;
         dmHashTable64<uint32_t>             m_AnimationNameToIndex;
         dmHashTable64<uint32_t>             m_SkinNameToIndex;
         dmHashTable64<uint32_t>             m_SlotNameToIndex;

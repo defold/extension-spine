@@ -155,6 +155,7 @@ namespace dmSpine
                     const char* attachment_name = entry._placeholder.buffer();
                     DEBUGLOG("attachment: %s  slot: %d", attachment_name, entry._slotIndex);
                     AddAttachmentName(data, attachment_name);
+                    AddRegionQuad(data->m_RegionQuads, entry._attachment);
                 }
             }
         }

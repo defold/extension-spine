@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <common/geometry.h>
+#include <common/region_quads.h>
 #include <dmsdk/dlib/array.h>
 #include <dmsdk/dlib/math.h>
 #include <dmsdk/dlib/static_assert.h>
@@ -107,7 +108,7 @@ void GenerateVertexData(dmArray<GuiSpineVertex>& vertex_buffer, spine::Skeleton*
 void GenerateVertexData(dmArray<SpineVertex>& vertex_buffer, spine::Skeleton* skeleton, GeometryContext* context, const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint);
 bool GenerateIndexedVertexData(dmArray<SpineVertex>& vertex_buffer, dmArray<uint32_t>& index_buffer, spine::Skeleton* skeleton, GeometryContext* context,
                                const dmVMath::Matrix4& world, const dmVMath::Vector4& color_tint, dmArray<SpineIndexedDrawDesc>* draw_descs,
-                               float* mesh_vertices, size_t mesh_float_count, VertexReservation* reservation);
+                               float* mesh_vertices, size_t mesh_float_count, VertexReservation* reservation, const RegionQuads* quads = 0);
 void MergeIndexedDrawDescs(dmArray<SpineIndexedDrawDesc>& descs);
 
 } // dmSpine

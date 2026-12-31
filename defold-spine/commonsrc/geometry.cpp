@@ -2,7 +2,6 @@
 // Licensed under the Defold License version 1.0. See LICENSE.
 
 #include <common/geometry.h>
-#include <dmsdk/dlib/simd.h>
 #include <spine/MathUtil.h>
 #include <float.h>
 
@@ -79,11 +78,6 @@ namespace dmSpine
         return count > UINT32_MAX ? 0 : (uint32_t)count;
     }
 
-    static inline dsimd_float4_t TransformAxis(dsimd_float4_t x, dsimd_float4_t y, float a, float b, float translation)
-    {
-        return SimdAdd(SimdAdd(SimdMul(x, SimdSplat(a)), SimdMul(y, SimdSplat(b))), SimdSplat(translation));
-    }
-
     void GetSkeletonBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch, FrameMeshCache* mesh_vertices)
     {
         bounds.minX = bounds.minY = FLT_MAX;
@@ -118,8 +112,8 @@ namespace dmSpine
                 dsimd_float4_t x, y;
                 SimdUnzip(SimdLoad(offsets), SimdLoad(offsets + 4), &x, &y);
                 spine::BonePose& bone = slot.getBone().getAppliedPose();
-                const dsimd_float4_t wx = TransformAxis(x, y, bone.getA(), bone.getB(), bone.getWorldX());
-                const dsimd_float4_t wy = TransformAxis(x, y, bone.getC(), bone.getD(), bone.getWorldY());
+                const dsimd_float4_t wx = TransformBoneAxis(x, y, bone.getA(), bone.getB(), bone.getWorldX());
+                const dsimd_float4_t wy = TransformBoneAxis(x, y, bone.getC(), bone.getD(), bone.getWorldY());
                 min_x = SimdMin(min_x, wx);
                 min_y = SimdMin(min_y, wy);
                 max_x = SimdMax(max_x, wx);

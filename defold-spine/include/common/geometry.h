@@ -4,6 +4,7 @@
 #pragma once
 
 #include <common/mesh_cache.h>
+#include <dmsdk/dlib/simd.h>
 #include <spine/SkeletonClipping.h>
 #include <spine/Bone.h>
 #include <spine/ClippingAttachment.h>
@@ -15,11 +16,14 @@
 
 namespace dmSpine
 {
+    struct RegionQuad;
+
     // Temporary storage shared by successive bounds and draw calls in one context.
     struct GeometryContext
     {
-        spine::Array<float>     m_Positions;
-        spine::SkeletonClipping m_Clipper;
+        spine::Array<float>             m_Positions;
+        spine::SkeletonClipping         m_Clipper;
+        spine::Array<const RegionQuad*> m_QuadRun;
     };
 
     struct SpineModelBounds
@@ -34,6 +38,13 @@ namespace dmSpine
     void GetModelBounds(spine::Skeleton* skeleton, SpineModelBounds& bounds, spine::Array<float>& scratch,
                         FrameMeshCache& cache, ModelGeometry& geometry, uint32_t previous_frame);
     uint32_t CountUnclippedVertices(spine::Skeleton* skeleton);
+
+    // Match Spine's x*a + y*b + translation, including the fused first
+    // product on ARM64. Bounds and rendering must use the same corners.
+    static inline dsimd_float4_t TransformBoneAxis(dsimd_float4_t x, dsimd_float4_t y, float a, float b, float translation)
+    {
+        return SimdAdd(SimdMulAdd(x, SimdSplat(a), SimdMul(y, SimdSplat(b))), SimdSplat(translation));
+    }
 
     enum GeometryType
     {
@@ -88,6 +99,14 @@ namespace dmSpine
         return pose.getColor().a != 0 && HasVisibleTriangles(color, triangles);
     }
 
+    // Only the indexed model writer consumes runs. Other writers process
+    // individual slots with float UVs and the original corner transforms.
+    template <typename Writer>
+    static inline bool WriteRegionRun(Writer&, spine::Slot**, size_t, GeometryContext&, size_t&)
+    {
+        return true;
+    }
+
     // Read the public attachment data directly into Defold buffers. The scratch
     // positions, sequence UVs and clipped arrays are borrowed for one slot only.
     template <typename Writer>
@@ -98,7 +117,6 @@ namespace dmSpine
         spine::SkeletonClipping& clipper = context.m_Clipper;
         spine::Array<float>& scratch = context.m_Positions;
         spine::Array<spine::Slot*>& slots = skeleton.getDrawOrder().getAppliedPose();
-        const spine::Color& skeleton_color = skeleton.getColor();
         for (size_t i = 0; i < slots.size(); ++i)
         {
             spine::Slot& slot = *slots[i];
@@ -116,6 +134,18 @@ namespace dmSpine
             const GeometryType kind = GetGeometryType(type);
             if (kind == GEOMETRY_REGION)
             {
+                if (!clipper.isClipping())
+                {
+                    size_t written = 0;
+                    if (!WriteRegionRun(writer, slots.buffer() + i, slots.size() - i, context, written))
+                        return false;
+                    if (written)
+                    {
+                        i += written - 1;
+                        continue;
+                    }
+                }
+
                 spine::RegionAttachment* region = static_cast<spine::RegionAttachment*>(attachment);
                 color = &region->getColor();
                 if (pose.getColor().a == 0 || color->a == 0)
@@ -197,7 +227,7 @@ namespace dmSpine
             }
 
             if (geometry.m_VertexCount && geometry.m_IndexCount &&
-                !writer.Write(geometry, slot, skeleton_color, *color))
+                !writer.Write(geometry, slot, *color))
             {
                 clipper.clipEnd();
                 return false;

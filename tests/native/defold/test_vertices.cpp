@@ -78,6 +78,8 @@ static void TestVertexReservation()
 static void TestVertexWriters()
 {
     ClippedGeometryFixture f;
+    RegionQuads quads;
+    AddRegionQuad(quads, f.m_Quad);
     Skeleton skeleton(f.m_Data);
     // A transparent clipping slot still masks the triangle while its bone is active.
     skeleton.getSlots()[0]->getPose().getColor().a = 0;
@@ -102,7 +104,7 @@ static void TestVertexWriters()
     indices[0] = 2;
     indices[1] = 1;
     indices[2] = 0;
-    assert(GenerateIndexedVertexData(indexed, indices, &skeleton, &f.m_Context, world, tint, &draws, 0, 0, 0));
+    assert(GenerateIndexedVertexData(indexed, indices, &skeleton, &f.m_Context, world, tint, &draws, 0, 0, 0, &quads));
     GenerateVertexData(expanded, &skeleton, &f.m_Context, world, tint);
     GenerateVertexData(gui, &skeleton, 0, world, tint);
     assert(indexed.Size() == base + 8 && indices.Size() == 15);
@@ -148,7 +150,7 @@ static void TestVertexWriters()
     // Per-model ranges stay separate for caching. Only matching blend modes
     // may coalesce when the pass is submitted.
     f.m_Outside->setBlendMode(BlendMode_Additive);
-    assert(GenerateIndexedVertexData(indexed, indices, &skeleton, &f.m_Context, world, tint, &draws, 0, 0, 0));
+    assert(GenerateIndexedVertexData(indexed, indices, &skeleton, &f.m_Context, world, tint, &draws, 0, 0, 0, &quads));
     assert(draws.Size() == 3 && draws[1].m_IndexStart == 15 && draws[1].m_IndexCount == 6);
     assert(indices.Size() == 27 && indexed.Size() == base + 16);
     for (uint32_t i = 3; i < 15; ++i)
@@ -173,6 +175,113 @@ static void TestVertexWriters()
     MeshAttachment* mesh = static_cast<MeshAttachment*>(pose.getAttachment());
     mesh->getTriangles().clear();
     assert(CountUnclippedVertices(&skeleton) == 0);
+}
+
+static uint64_t RecordReservation(void* data, uint32_t required)
+{
+    uint32_t& first = *(uint32_t*)data;
+    if (!first)
+        first = required;
+    return required;
+}
+
+// Compare the indexed writer with and without prepared regions on the same
+// applied pose. Only matrix arithmetic may differ in its last few bits.
+static void CheckRegionRuns(Skeleton& skeleton, const RegionQuads& quads, uint32_t first_reservation, bool inherit)
+{
+    dmVMath::Matrix4 world = dmVMath::Matrix4::translation(dmVMath::Vector3(10, -3, 5));
+    world.setCol0(dmVMath::Vector4(0.7f, -0.3f, 0.1f, 0));
+    world.setCol1(dmVMath::Vector4(0.5f, 0.9f, -0.2f, 0));
+    const dmVMath::Vector4 tint(0.25f, 0.5f, 0.75f, 0.875f);
+    GeometryContext context;
+    dmArray<SpineVertex> actual, reference;
+    dmArray<uint32_t> indices, expected_indices;
+    dmArray<SpineIndexedDrawDesc> draws, expected_draws;
+    uint32_t required = 0;
+    VertexReservation reservation = { RecordReservation, &required };
+    assert(GenerateIndexedVertexData(reference, expected_indices, &skeleton, &context, world, tint,
+                                     inherit ? &expected_draws : 0, 0, 0, 0));
+    assert(GenerateIndexedVertexData(actual, indices, &skeleton, &context, world, tint,
+                                     inherit ? &draws : 0, 0, 0, &reservation, &quads));
+    assert(required == first_reservation);
+    assert(!context.m_Clipper.isClipping());
+    assert(actual.Size() && actual.Size() == reference.Size());
+    for (uint32_t i = 0; i < actual.Size(); ++i)
+    {
+        const SpineVertex& a = actual[i];
+        const SpineVertex& b = reference[i];
+        assert(Near(a.x, b.x) && Near(a.y, b.y) && Near(a.z, b.z));
+        assert(memcmp(&a.u, &b.u, sizeof(a) - offsetof(SpineVertex, u)) == 0);
+    }
+    assert(indices.Size() == expected_indices.Size());
+    assert(memcmp(indices.Begin(), expected_indices.Begin(), indices.Size() * sizeof(uint32_t)) == 0);
+    assert(draws.Size() == expected_draws.Size());
+    if (inherit)
+        assert(memcmp(draws.Begin(), expected_draws.Begin(), draws.Size() * sizeof(SpineIndexedDrawDesc)) == 0);
+}
+
+static void TestRegionRuns()
+{
+    GeometryFixture f;
+    RegionQuads quads;
+    f.m_Region.setU(0.17f);
+    f.m_Region.setV(0.23f);
+    RegionAttachment* first = f.AddRegion("first", -2);
+    first->setRotation(37);
+    first->setHeight(3);
+    first->updateSequence();
+    AddRegionQuad(quads, first);
+    AddRegionQuad(quads, f.AddRegion("second", 0));
+    AddRegionQuad(quads, f.AddRegion("third", 2));
+    f.m_Data.getSlots()[2]->setBlendMode(BlendMode_Additive);
+    RegionAttachment* sequence = f.AddRegion("sequence", 4, 2);
+    sequence->getSequence().getUVs(1)[0] = 0.75f;
+    AddRegionQuad(quads, sequence);
+    AddRegionQuad(quads, f.AddMesh("mesh", 5));
+    AddRegionQuad(quads, f.AddRegion("last", 6));
+    assert(quads.Size() == 4);
+
+    Skeleton skeleton(f.m_Data);
+    skeleton.getBones()[0]->getPose().setRotation(26);
+    skeleton.setScale(-0.75f, 1.25f);
+    skeleton.getColor().set(0.5f, 1, 0.9f, 0.5f);
+    SlotPose& pose = skeleton.getSlots()[1]->getPose();
+    pose.setHasDarkColor(true);
+    pose.getDarkColor().set(0.1f, 0.3f, 0.7f, 1);
+    pose.getColor().set(0.2f, 1, 0.4f, 1);
+    first->getColor().set(1, 0.3f, 1, 0.8f);
+    skeleton.getSlots()[3]->getPose().setSequenceIndex(1);
+    skeleton.updateWorldTransform(Physics_None);
+    CheckRegionRuns(skeleton, quads, 8, true);
+    CheckRegionRuns(skeleton, quads, 12, false);
+
+    // Neither visibility nor the slot-to-attachment mapping is immutable.
+    pose.getColor().a = 0;
+    CheckRegionRuns(skeleton, quads, 4, false);
+    pose.getColor().a = 1;
+    pose.setAttachment(first);
+    spine::Array<Slot*>& order = skeleton.getDrawOrder().getAppliedPose();
+    Slot* tmp = order[0];
+    order[0] = order[5];
+    order[5] = tmp;
+    CheckRegionRuns(skeleton, quads, 12, false);
+    first->getColor().a = 0;
+    CheckRegionRuns(skeleton, quads, 4, true);
+}
+
+static void TestClippedRegion()
+{
+    ClippedGeometryFixture f;
+    RegionQuads quads;
+    AddRegionQuad(quads, f.m_Quad);
+    AddRegionQuad(quads, f.AddRegion("after", 10));
+    Skeleton skeleton(f.m_Data);
+    // The prepared outside quad must disappear under the mask. Only the
+    // following region can use the dedicated writer.
+    ClippingAttachment* mask = static_cast<ClippingAttachment*>(skeleton.getSlots()[0]->getPose().getAttachment());
+    mask->setEndSlot(f.m_Outside);
+    skeleton.updateWorldTransform(Physics_None);
+    CheckRegionRuns(skeleton, quads, 4, true);
 }
 
 // Exercise every light and dark byte, including the signed JNA boundary.
@@ -207,6 +316,8 @@ int main()
     Bone::setYDown(false);
     TestVertexReservation();
     TestVertexWriters();
+    TestRegionRuns();
+    TestClippedRegion();
     TestColorPacking();
     return 0;
 }

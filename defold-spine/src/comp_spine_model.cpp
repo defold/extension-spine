@@ -1740,7 +1740,8 @@ namespace dmSpine
             batch.m_Current = i;
             batch.m_VertexStart = vertex_start;
             if (!dmSpine::GenerateIndexedVertexData(vertices, indices, component->m_SkeletonInstance, &world->m_GeometryContext, component->m_World, Vector4(1.0f),
-                                                    use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount, &reservation))
+                                                    use_inherit_blend ? &world->m_DrawDescBuffer : 0, mesh_vertices, component->m_Geometry.m_MeshFloatCount,
+                                                    &reservation, &component->m_SceneData->m_RegionQuads))
             {
                 return false;
             }

@@ -79,7 +79,7 @@ struct Capture
     float        m_X[3];
     uint32_t     m_Count;
 
-    bool Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
+    bool Write(const SlotGeometry& geometry, Slot&, const Color&)
     {
         assert(m_Count < 3 && geometry.m_VertexCount == 3 && geometry.m_IndexCount == 3);
         m_Source[m_Count] = geometry.m_Positions;
@@ -207,7 +207,7 @@ static void TestRejectedGeometry()
     {
         uint32_t m_Calls;
 
-        bool Write(const SlotGeometry& geometry, Slot&, const Color&, const Color&)
+        bool Write(const SlotGeometry& geometry, Slot&, const Color&)
         {
             assert(geometry.m_VertexCount == 4);
             ++m_Calls;

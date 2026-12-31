@@ -606,6 +606,7 @@ static void TestMixedClipping(dmGraphics::HContext graphics)
     textures.m_Texture = &texture;
     SpineSceneData scene;
     scene.m_Skeleton = &fixture.m_Data;
+    AddRegionQuad(scene.m_RegionQuads, fixture.m_Quad);
     scene.m_AnimationStateData = &animations;
     scene.m_TextureSet = &textures;
     SpineSceneResource scene_resource = {};
